@@ -226,6 +226,7 @@ export class ScanController {
         scope: CodeAnalysisScope
         fileName: string
         scanUuid?: string
+        ignoredFindingsCount?: number
     }) {
         if (this.isNotMatchingId(message)) {
             return
@@ -235,7 +236,11 @@ export class ScanController {
             tabID: message.tabID,
             type: 'answer',
             canBeVoted: true,
-            message: scanSummaryMessage(message.scope, message.securityRecommendationCollection),
+            message: scanSummaryMessage(
+                message.scope,
+                message.securityRecommendationCollection,
+                message.ignoredFindingsCount
+            ),
         })
     }
 

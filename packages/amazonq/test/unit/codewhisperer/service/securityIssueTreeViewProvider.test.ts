@@ -5,6 +5,7 @@
 
 import {
     FileItem,
+    IgnoredFindingsItem,
     IssueItem,
     SecurityIssueTreeViewProvider,
     SecurityTreeViewFilterState,
@@ -30,6 +31,7 @@ describe('SecurityIssueTreeViewProvider', function () {
             { filePath: 'file/path/c', issues: [createCodeScanIssue(), createCodeScanIssue()] },
             { filePath: 'file/path/d', issues: [createCodeScanIssue(), createCodeScanIssue()] },
         ]
+        SecurityIssueProvider.instance.ignoredFindingsCount = 0
         securityIssueTreeViewProvider = new SecurityIssueTreeViewProvider()
     })
 
@@ -66,6 +68,15 @@ describe('SecurityIssueTreeViewProvider', function () {
             assert.strictEqual(result[3].description, '0 issues')
             assert.strictEqual(result[4].label, 'Info')
             assert.strictEqual(result[4].description, '0 issues')
+        })
+
+        it('should show findings ignored in the latest scan', function () {
+            SecurityIssueProvider.instance.ignoredFindingsCount = 2
+
+            const result = securityIssueTreeViewProvider.getChildren() as [IgnoredFindingsItem, ...SeverityItem[]]
+
+            assert.ok(result[0] instanceof IgnoredFindingsItem)
+            assert.strictEqual(result[0].description, '2 findings ignored in the latest scan')
         })
 
         it('should return sorted list of issues if element is SeverityItem', function () {

@@ -69,7 +69,8 @@ ${getIconForStep(SecurityScanStep.PROCESS_SCAN_RESULTS, currentStep)} Processing
 
 export const scanSummaryMessage = (
     scope: CodeAnalysisScope,
-    securityRecommendationCollection: AggregatedCodeScanIssue[]
+    securityRecommendationCollection: AggregatedCodeScanIssue[],
+    ignoredFindingsCount: number = 0
 ) => {
     const severityCounts = securityRecommendationCollection.reduce(
         (accumulator, current) => ({
@@ -83,10 +84,14 @@ export const scanSummaryMessage = (
         }),
         Object.fromEntries(severities.map((severity) => [severity, 0]))
     )
+    const ignoredFindingsMessage =
+        ignoredFindingsCount > 0
+            ? `\n- ${ignoredFindingsCount} ${ignoredFindingsCount === 1 ? 'finding was' : 'findings were'} ignored because ${ignoredFindingsCount === 1 ? 'its file path could' : 'their file paths could'} not be safely mapped to scanned files.`
+            : ''
     return `I completed the code review. I found the following issues in your ${scope === CodeAnalysisScope.PROJECT ? 'workspace' : 'file'}:
 ${Object.entries(severityCounts)
     .map(([severity, count]) => `- ${severity}: \`${count} ${count === 1 ? 'issue' : 'issues'}\``)
-    .join('\n')}
+    .join('\n')}${ignoredFindingsMessage}
 `
 }
 

@@ -14,6 +14,7 @@ import {
 } from 'vscode'
 import * as path from 'path'
 import * as os from 'os'
+import * as crypto from 'crypto'
 import {
     globals,
     isSageMaker,
@@ -26,6 +27,9 @@ import { AuthUtil, RegionProfile } from 'aws-core-vscode/codewhisperer'
 import { featureConfig } from 'aws-core-vscode/amazonq'
 import { BaseLanguageClient } from 'vscode-languageclient'
 
+/** Id of the script element that loads the Chat UI bundle. */
+const chatUiScriptElementId = 'amazonq-chat-ui-script'
+
 export class AmazonQChatViewProvider implements WebviewViewProvider {
     public static readonly viewType = 'aws.amazonq.AmazonQChatView'
     private readonly onDidResolveWebviewEmitter = new EventEmitter<void>()
@@ -36,6 +40,7 @@ export class AmazonQChatViewProvider implements WebviewViewProvider {
 
     connectorAdapterPath?: string
     uiPath?: string
+    cspSource?: string
 
     constructor(
         private readonly mynahUIPath: string,
@@ -77,6 +82,7 @@ export class AmazonQChatViewProvider implements WebviewViewProvider {
                 ? `${serverHostname}/${source}`
                 : webviewView.webview.asWebviewUri(Uri.joinPath(dist, source)).toString()
         this.uiPath = webviewView.webview.asWebviewUri(Uri.file(this.mynahUIPath)).toString()
+        this.cspSource = webviewView.webview.cspSource
 
         webviewView.webview.html = await this.getWebviewContent()
 
@@ -116,8 +122,12 @@ export class AmazonQChatViewProvider implements WebviewViewProvider {
             ? 'http://localhost:8080'
             : 'https://file+.vscode-resource.vscode-cdn.net'
 
+        // Script files are allowed by origin (the webview's resource origin, or the developer server). The
+        // startup script in the page is allowed by this value, which is generated for each page.
+        const scriptNonce = crypto.randomBytes(32).toString('base64')
+
         const contentPolicy = `default-src ${entrypoint} data: blob: 'unsafe-inline';
-            script-src ${entrypoint} filesystem: file: vscode-resource: https: ws: wss: 'unsafe-inline';`
+            script-src ${entrypoint} ${this.cspSource} 'nonce-${scriptNonce}';`
 
         return `
         <!DOCTYPE html>
@@ -141,9 +151,12 @@ export class AmazonQChatViewProvider implements WebviewViewProvider {
             </style>
         </head>
         <body>
-            <script type="text/javascript" src="${this.uiPath?.toString()}" defer onload="init()"></script>
+            <script type="text/javascript" id="${chatUiScriptElementId}" src="${this.uiPath?.toString()}" defer></script>
             <script type="text/javascript" src="${this.connectorAdapterPath?.toString()}"></script>
-            <script type="text/javascript">
+            <script type="text/javascript" nonce="${scriptNonce}">
+                // The nonce is only needed to start this script.
+                document.currentScript.removeAttribute('nonce')
+
                 let qChat = undefined
                 const init = () => {
                     const vscodeApi = acquireVsCodeApi()
@@ -151,6 +164,8 @@ export class AmazonQChatViewProvider implements WebviewViewProvider {
                     const commands = [hybridChatConnector.initialQuickActions[0]]
                     qChat = amazonQChat.createChat(vscodeApi, {os: "${os.platform()}", disclaimerAcknowledged: ${disclaimerAcknowledged}, pairProgrammingAcknowledged: ${pairProgrammingAcknowledged}, deprecationNoticeAcknowledged: ${deprecationNoticeAcknowledged}, agenticMode: true, quickActionCommands: commands, modelSelectionEnabled: ${modelSelectionEnabled}}, hybridChatConnector, ${JSON.stringify(featureConfigData)});
                 }
+                // The Chat UI bundle is deferred, so it loads after this listener is attached.
+                document.getElementById('${chatUiScriptElementId}').addEventListener('load', init)
                 window.addEventListener('message', (event) => {
                     /**
                      * special handler that "simulates" reloading the webview when a profile changes.

@@ -6,13 +6,14 @@
 import assert from 'assert'
 import * as path from 'path'
 import * as sinon from 'sinon'
-import * as vm from 'vm'
+import { JSDOM, ResourceLoader, VirtualConsole } from 'jsdom'
 import { Uri, WebviewView } from 'vscode'
 import { BaseLanguageClient } from 'vscode-languageclient'
 import { AuthUtil } from 'aws-core-vscode/codewhisperer'
 import { featureConfig } from 'aws-core-vscode/amazonq'
 import { AmazonQPromptSettings, globals } from 'aws-core-vscode/shared'
-import { AmazonQChatViewProvider } from '../../../../../src/lsp/chat/webviewProvider'
+import { getTestLogger } from 'aws-core-vscode/test'
+import { AmazonQChatViewProvider, describeChatPageLoadReport } from '../../../../../src/lsp/chat/webviewProvider'
 
 describe('AmazonQChatViewProvider', () => {
     let sandbox: sinon.SinonSandbox
@@ -48,7 +49,7 @@ describe('AmazonQChatViewProvider', () => {
         })
 
         const provider = new AmazonQChatViewProvider('', {} as BaseLanguageClient)
-        const content = await (provider as any).getWebviewContent()
+        const content = await (provider as any).getWebviewContent("'self' https://*.vscode-cdn.net")
 
         sinon.assert.match(content, 'disclaimerAcknowledged: true')
         sinon.assert.match(content, 'pairProgrammingAcknowledged: true')
@@ -67,7 +68,7 @@ describe('AmazonQChatViewProvider', () => {
         })
 
         const provider = new AmazonQChatViewProvider('', {} as BaseLanguageClient)
-        const content = await (provider as any).getWebviewContent()
+        const content = await (provider as any).getWebviewContent("'self' https://*.vscode-cdn.net")
 
         sinon.assert.match(content, 'disclaimerAcknowledged: true')
         sinon.assert.match(content, 'pairProgrammingAcknowledged: false')
@@ -78,6 +79,26 @@ describe('AmazonQChatViewProvider', () => {
         const resourceOrigin = 'https://file+.vscode-resource.vscode-cdn.net'
         const cspSource = "'self' https://*.vscode-cdn.net"
         const developerServer = 'http://localhost:8080'
+        const loadReportCommand = 'chatPageLoadReport'
+
+        // Stand-ins for the two script files of the page.
+        const chatUiFile = `window.amazonQChat = {
+            createChat: () => {
+                window.chatStarts = (window.chatStarts || 0) + 1
+                return {
+                    lastEventId: 'last-event',
+                    getAllTabs: () => ({ 'tab-1': {}, 'tab-2': {} }),
+                    removeTab: (tabId, eventId) => {
+                        window.removedTabs = (window.removedTabs || []).concat(tabId + ' ' + eventId)
+                    },
+                }
+            },
+        }`
+        const connectorAdapterFile = `window.HybridChatAdapter = class {
+            constructor() {
+                this.initialQuickActions = [{}]
+            }
+        }`
 
         interface PageElement {
             name: string
@@ -88,12 +109,21 @@ describe('AmazonQChatViewProvider', () => {
             body: string
         }
 
+        interface LoadedPage {
+            window: JSDOM['window']
+            /** Messages the page sent to the extension. */
+            messages: any[]
+        }
+
         let developerServerSetting: string | undefined
         let provider: AmazonQChatViewProvider
+        let sendToExtension: (message: any) => void
+        let loadedPages: JSDOM[]
 
         beforeEach(() => {
             developerServerSetting = process.env.WEBPACK_DEVELOPER_SERVER
             delete process.env.WEBPACK_DEVELOPER_SERVER
+            loadedPages = []
             sandbox.replaceGetter(AmazonQPromptSettings, 'instance', () => {
                 return {
                     isPromptEnabled: sandbox.stub().returns(false),
@@ -102,6 +132,9 @@ describe('AmazonQChatViewProvider', () => {
         })
 
         afterEach(() => {
+            for (const page of loadedPages) {
+                page.window.close()
+            }
             if (developerServerSetting === undefined) {
                 delete process.env.WEBPACK_DEVELOPER_SERVER
             } else {
@@ -110,12 +143,25 @@ describe('AmazonQChatViewProvider', () => {
         })
 
         async function generatePage(): Promise<string> {
+            let html = ''
+            let listening = false
             const webviewView = {
                 webview: {
                     options: {},
-                    html: '',
+                    get html() {
+                        return html
+                    },
+                    set html(value: string) {
+                        assert.ok(listening, 'the extension should listen for messages before the page is set')
+                        html = value
+                    },
                     cspSource,
                     asWebviewUri: (uri: Uri) => Uri.parse(`${resourceOrigin}/${path.posix.basename(uri.path)}`),
+                    onDidReceiveMessage: (listener: (message: any) => void) => {
+                        listening = true
+                        sendToExtension = listener
+                        return { dispose: () => {} }
+                    },
                 },
             } as unknown as WebviewView
 
@@ -123,6 +169,51 @@ describe('AmazonQChatViewProvider', () => {
             await provider.resolveWebviewView(webviewView, {} as any, {} as any)
 
             return webviewView.webview.html
+        }
+
+        /**
+         * Loads the page in a document that runs its scripts. A script file that is not given does not load.
+         */
+        async function loadPage(
+            html: string,
+            files: { chatUi?: string; connectorAdapter?: string }
+        ): Promise<LoadedPage> {
+            const messages: any[] = []
+            const fileName = (url: string | undefined) => path.posix.basename(new URL(url ?? '').pathname)
+            const fileContents = new Map([
+                [fileName(provider.uiPath), files.chatUi],
+                [fileName(provider.connectorAdapterPath), files.connectorAdapter],
+            ])
+            class PageFiles extends ResourceLoader {
+                override fetch(url: string): any {
+                    const content = fileContents.get(fileName(url))
+                    return content === undefined
+                        ? Promise.reject(new Error(`${url} does not load`))
+                        : Promise.resolve(Buffer.from(content))
+                }
+            }
+
+            const page = new JSDOM(html, {
+                url: 'https://chat-page.test/',
+                runScripts: 'dangerously',
+                resources: new PageFiles(),
+                virtualConsole: new VirtualConsole(),
+                beforeParse: (window) => {
+                    let acquired = false
+                    window.acquireVsCodeApi = () => {
+                        // As in a webview, the API can be acquired once for each page.
+                        if (acquired) {
+                            throw new Error('An instance of the VS Code API has already been acquired')
+                        }
+                        acquired = true
+                        return { postMessage: (message: any) => messages.push(JSON.parse(JSON.stringify(message))) }
+                    }
+                },
+            })
+            loadedPages.push(page)
+            await new Promise((resolve) => page.window.addEventListener('load', resolve))
+
+            return { window: page.window, messages }
         }
 
         function parseAttributes(text: string): Map<string, string> {
@@ -175,17 +266,17 @@ describe('AmazonQChatViewProvider', () => {
             return nonces[0]
         }
 
-        it('allows scripts from the webview resource origin and the startup script', async () => {
+        it('allows script files from the webview resource origin, and the startup script', async () => {
             const html = await generatePage()
             const nonce = getStartupScriptNonce(html)
 
             assert.deepStrictEqual(Array.from(getPolicy(html)), [
                 ['default-src', [resourceOrigin, 'data:', 'blob:', "'unsafe-inline'"]],
-                ['script-src', [resourceOrigin, "'self'", 'https://*.vscode-cdn.net', `'nonce-${nonce}'`]],
+                ['script-src', ["'self'", 'https://*.vscode-cdn.net', `'nonce-${nonce}'`]],
             ])
         })
 
-        it('allows scripts from the developer server in developer mode', async () => {
+        it('also allows script files from the developer server in developer mode', async () => {
             process.env.WEBPACK_DEVELOPER_SERVER = developerServer
 
             const html = await generatePage()
@@ -193,7 +284,7 @@ describe('AmazonQChatViewProvider', () => {
 
             assert.deepStrictEqual(Array.from(getPolicy(html)), [
                 ['default-src', [developerServer, 'data:', 'blob:', "'unsafe-inline'"]],
-                ['script-src', [developerServer, "'self'", 'https://*.vscode-cdn.net', `'nonce-${nonce}'`]],
+                ['script-src', ["'self'", 'https://*.vscode-cdn.net', developerServer, `'nonce-${nonce}'`]],
             ])
             assert.strictEqual(
                 provider.connectorAdapterPath,
@@ -256,54 +347,206 @@ describe('AmazonQChatViewProvider', () => {
             }
         })
 
-        it('starts chat when the Chat UI script loads', async () => {
-            const scripts = getScripts(await generatePage())
-            const chatUiScript = scripts.find((script) => script.attributes.get('src') === provider.uiPath)
-            const startupScript = scripts.find((script) => !script.attributes.has('src'))
-            assert.ok(chatUiScript)
-            assert.ok(startupScript)
-
-            const chatUiScriptListeners = new Map<string, (() => void)[]>()
-            const dispatchToChatUiScript = (type: string) => {
-                for (const listener of chatUiScriptListeners.get(type) ?? []) {
-                    listener()
-                }
-            }
-            const removeAttribute = sinon.stub()
-            const acquireVsCodeApi = sinon.stub().returns({ postMessage: () => {} })
-            const createChat = sinon.stub().returns({})
-
-            vm.runInNewContext(startupScript.body, {
-                acquireVsCodeApi,
-                HybridChatAdapter: class {
-                    initialQuickActions = [{}]
-                },
-                amazonQChat: { createChat },
-                document: {
-                    currentScript: { removeAttribute },
-                    getElementById: (id: string) => {
-                        if (id !== chatUiScript.attributes.get('id')) {
-                            return undefined
-                        }
-                        return {
-                            addEventListener: (type: string, listener: () => void) => {
-                                chatUiScriptListeners.set(type, [...(chatUiScriptListeners.get(type) ?? []), listener])
-                            },
-                        }
-                    },
-                },
-                window: { addEventListener: () => {} },
+        it('starts chat once when the Chat UI script loads', async () => {
+            const page = await loadPage(await generatePage(), {
+                chatUi: chatUiFile,
+                connectorAdapter: connectorAdapterFile,
             })
 
-            sinon.assert.notCalled(createChat)
+            assert.strictEqual(page.window.chatStarts, 1)
+            assert.deepStrictEqual(page.messages, [])
+            assert.strictEqual(page.window.document.querySelectorAll('script[nonce]').length, 0)
+        })
 
-            dispatchToChatUiScript('error')
-            sinon.assert.notCalled(createChat)
+        it('starts chat once when the Chat UI script has run before the startup script', async () => {
+            const html = await generatePage()
+            const htmlWithoutDefer = html.replace(' defer></script>', '></script>')
+            assert.notStrictEqual(htmlWithoutDefer, html)
 
-            dispatchToChatUiScript('load')
-            sinon.assert.calledOnce(acquireVsCodeApi)
-            sinon.assert.calledOnce(createChat)
-            sinon.assert.calledOnceWithExactly(removeAttribute, 'nonce')
+            const page = await loadPage(htmlWithoutDefer, {
+                chatUi: chatUiFile,
+                connectorAdapter: connectorAdapterFile,
+            })
+
+            assert.strictEqual(page.window.chatStarts, 1)
+            assert.deepStrictEqual(page.messages, [])
+        })
+
+        it('does not start chat and reports it when the Chat UI script does not load', async () => {
+            const page = await loadPage(await generatePage(), { connectorAdapter: connectorAdapterFile })
+
+            assert.strictEqual(page.window.chatStarts, undefined)
+            assert.deepStrictEqual(page.messages, [{ command: loadReportCommand, params: { source: 'chatUiScript' } }])
+        })
+
+        it('does not start chat and reports it when the connector adapter script does not load', async () => {
+            const page = await loadPage(await generatePage(), { chatUi: chatUiFile })
+
+            assert.strictEqual(page.window.chatStarts, undefined)
+            assert.deepStrictEqual(page.messages, [
+                { command: loadReportCommand, params: { source: 'connectorAdapter' } },
+            ])
+        })
+
+        it('does not start chat and reports it when the Chat UI script does not define the Chat UI', async () => {
+            const page = await loadPage(await generatePage(), {
+                chatUi: 'window.somethingElse = {}',
+                connectorAdapter: connectorAdapterFile,
+            })
+
+            assert.strictEqual(page.window.chatStarts, undefined)
+            assert.deepStrictEqual(page.messages, [
+                { command: loadReportCommand, params: { source: 'chatUiNotDefined' } },
+            ])
+        })
+
+        it('reports what the page policy does not allow, up to a limit', async () => {
+            const html = await generatePage()
+            const page = await loadPage(html, { chatUi: chatUiFile, connectorAdapter: connectorAdapterFile })
+
+            for (let i = 0; i < 12; i++) {
+                const event = new page.window.Event('securitypolicyviolation')
+                Object.assign(event, {
+                    violatedDirective: 'img-src',
+                    blockedURI: `https://example.com/${i}/${'a'.repeat(300)}?name=value#part`,
+                    originalPolicy: `script-src 'nonce-${getStartupScriptNonce(html)}'`,
+                    sample: 'sample text',
+                })
+                page.window.document.dispatchEvent(event)
+            }
+
+            assert.strictEqual(page.messages.length, 10)
+            assert.deepStrictEqual(page.messages[0], {
+                command: loadReportCommand,
+                params: {
+                    source: 'policy',
+                    directive: 'img-src',
+                    blockedUri: `https://example.com/0/${'a'.repeat(178)}`,
+                },
+            })
+            assert.ok(!JSON.stringify(page.messages).includes(getStartupScriptNonce(html)))
+            assert.strictEqual(page.window.chatStarts, 1)
+        })
+
+        it('closes the tabs and opens a new one on the reload message', async () => {
+            const page = await loadPage(await generatePage(), {
+                chatUi: chatUiFile,
+                connectorAdapter: connectorAdapterFile,
+            })
+            const document = page.window.document
+            document.body.insertAdjacentHTML(
+                'beforeend',
+                '<div class="mynah-nav-tabs-wrapper"><button class="mynah-button"></button></div>'
+            )
+            let newTabClicks = 0
+            document.querySelector('.mynah-nav-tabs-wrapper > button')?.addEventListener('click', () => newTabClicks++)
+
+            page.window.dispatchEvent(new page.window.MessageEvent('message', { data: { command: 'reload' } }))
+
+            assert.deepStrictEqual(Array.from(page.window.removedTabs), ['tab-1 last-event', 'tab-2 last-event'])
+            assert.strictEqual(newTabClicks, 1)
+            assert.strictEqual(page.window.chatStarts, 1)
+        })
+
+        it('logs the reports the page sends', async () => {
+            await generatePage()
+            const logged = (level: 'error' | 'warn') =>
+                getTestLogger()
+                    .getLoggedEntries(level)
+                    .filter((entry): entry is string => typeof entry === 'string')
+                    .filter((entry) => entry.includes('Amazon Q chat page: '))
+
+            sendToExtension({ command: 'aws/chat/ready' })
+            assert.deepStrictEqual([logged('error'), logged('warn')], [[], []])
+
+            sendToExtension({ command: loadReportCommand, params: { source: 'chatUiScript' } })
+            const errors = logged('error')
+            assert.strictEqual(errors.length, 1)
+            assert.ok(errors[0].includes('the Chat UI script did not load'))
+            assert.ok(errors[0].includes(`Chat UI script: ${provider.uiPath}`))
+            assert.ok(errors[0].includes(`connector adapter script: ${provider.connectorAdapterPath}`))
+            assert.ok(errors[0].includes(`script sources: ${cspSource}`))
+
+            sendToExtension({
+                command: loadReportCommand,
+                params: { source: 'policy', directive: 'script-src-attr', blockedUri: 'inline' },
+            })
+            const warnings = logged('warn')
+            assert.strictEqual(warnings.length, 1)
+            assert.ok(warnings[0].includes('the page policy did not allow "inline" (script-src-attr)'))
+        })
+
+        describe('describeChatPageLoadReport', () => {
+            it('describes the script files that did not load', () => {
+                assert.deepStrictEqual(
+                    describeChatPageLoadReport({ command: loadReportCommand, params: { source: 'chatUiScript' } }),
+                    { level: 'error', text: 'the Chat UI script did not load' }
+                )
+                assert.deepStrictEqual(
+                    describeChatPageLoadReport({ command: loadReportCommand, params: { source: 'connectorAdapter' } }),
+                    { level: 'error', text: 'the connector adapter script did not load' }
+                )
+                assert.deepStrictEqual(
+                    describeChatPageLoadReport({ command: loadReportCommand, params: { source: 'chatUiNotDefined' } }),
+                    { level: 'error', text: 'the Chat UI script loaded without defining the Chat UI' }
+                )
+            })
+
+            it('shortens the reported values and keeps printable characters only', () => {
+                const report = describeChatPageLoadReport({
+                    command: loadReportCommand,
+                    params: {
+                        source: 'policy',
+                        directive: 'script-src-elem\nsecond line',
+                        blockedUri: `https://example.com/${'a'.repeat(300)}?query=value#fragment`,
+                    },
+                })
+
+                assert.deepStrictEqual(report, {
+                    level: 'warn',
+                    text: `the page policy did not allow "https://example.com/${'a'.repeat(180)}" (script-src-elem?second line)`,
+                })
+            })
+
+            it('leaves out the query and fragment of a reported address', () => {
+                assert.deepStrictEqual(
+                    describeChatPageLoadReport({
+                        command: loadReportCommand,
+                        params: {
+                            source: 'policy',
+                            directive: 'script-src-elem',
+                            blockedUri: 'https://example.com/file.js?name=value#part',
+                        },
+                    }),
+                    {
+                        level: 'warn',
+                        text: 'the page policy did not allow "https://example.com/file.js" (script-src-elem)',
+                    }
+                )
+            })
+
+            it('leaves out reported values that are not text', () => {
+                assert.deepStrictEqual(
+                    describeChatPageLoadReport({
+                        command: loadReportCommand,
+                        params: { source: 'policy', directive: { text: 'script-src' }, blockedUri: 42 },
+                    }),
+                    { level: 'warn', text: 'the page policy did not allow "" ()' }
+                )
+            })
+
+            it('ignores other messages', () => {
+                for (const message of [
+                    undefined,
+                    'text',
+                    {},
+                    { command: 'aws/chat/ready' },
+                    { command: loadReportCommand },
+                    { command: loadReportCommand, params: { source: 'other' } },
+                ]) {
+                    assert.strictEqual(describeChatPageLoadReport(message), undefined)
+                }
+            })
         })
     })
 })

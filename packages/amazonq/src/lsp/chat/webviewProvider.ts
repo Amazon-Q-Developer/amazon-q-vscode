@@ -30,6 +30,46 @@ import { BaseLanguageClient } from 'vscode-languageclient'
 /** Id of the script element that loads the Chat UI bundle. */
 const chatUiScriptElementId = 'amazonq-chat-ui-script'
 
+/**
+ * Command of the message the chat page sends when one of its script files does not load,
+ * or when its policy does not allow something.
+ */
+const chatPageLoadReportCommand = 'chatPageLoadReport'
+
+/** The chat page reports at most this many things its policy does not allow. */
+const maxChatPagePolicyReports = 10
+
+/**
+ * Describes a load report from the chat page for the log, or returns undefined for any other message.
+ * The reported values come from the page, so they are shortened and limited to printable characters.
+ */
+export function describeChatPageLoadReport(message: any): { level: 'error' | 'warn'; text: string } | undefined {
+    if (message?.command !== chatPageLoadReportCommand) {
+        return undefined
+    }
+    const printable = (value: unknown) =>
+        (typeof value === 'string' ? value : '')
+            .split(/[?#]/)[0]
+            .replace(/[^\x20-\x7e]/g, '?')
+            .slice(0, 200)
+
+    switch (message.params?.source) {
+        case 'chatUiScript':
+            return { level: 'error', text: 'the Chat UI script did not load' }
+        case 'chatUiNotDefined':
+            return { level: 'error', text: 'the Chat UI script loaded without defining the Chat UI' }
+        case 'connectorAdapter':
+            return { level: 'error', text: 'the connector adapter script did not load' }
+        case 'policy':
+            return {
+                level: 'warn',
+                text: `the page policy did not allow "${printable(message.params.blockedUri)}" (${printable(message.params.directive)})`,
+            }
+        default:
+            return undefined
+    }
+}
+
 export class AmazonQChatViewProvider implements WebviewViewProvider {
     public static readonly viewType = 'aws.amazonq.AmazonQChatView'
     private readonly onDidResolveWebviewEmitter = new EventEmitter<void>()
@@ -40,7 +80,6 @@ export class AmazonQChatViewProvider implements WebviewViewProvider {
 
     connectorAdapterPath?: string
     uiPath?: string
-    cspSource?: string
 
     constructor(
         private readonly mynahUIPath: string,
@@ -82,9 +121,24 @@ export class AmazonQChatViewProvider implements WebviewViewProvider {
                 ? `${serverHostname}/${source}`
                 : webviewView.webview.asWebviewUri(Uri.joinPath(dist, source)).toString()
         this.uiPath = webviewView.webview.asWebviewUri(Uri.file(this.mynahUIPath)).toString()
-        this.cspSource = webviewView.webview.cspSource
+        const cspSource = webviewView.webview.cspSource
 
-        webviewView.webview.html = await this.getWebviewContent()
+        webviewView.webview.onDidReceiveMessage((message) => {
+            const report = describeChatPageLoadReport(message)
+            if (report?.level === 'error') {
+                getLogger('amazonqLsp').error(
+                    'Amazon Q chat page: %s (Chat UI script: %s, connector adapter script: %s, script sources: %s)',
+                    report.text,
+                    this.uiPath,
+                    this.connectorAdapterPath,
+                    cspSource
+                )
+            } else if (report) {
+                getLogger('amazonqLsp').warn('Amazon Q chat page: %s', report.text)
+            }
+        })
+
+        webviewView.webview.html = await this.getWebviewContent(cspSource)
 
         this.webviewView = webviewView
         this.webview = this.webviewView.webview
@@ -93,7 +147,7 @@ export class AmazonQChatViewProvider implements WebviewViewProvider {
         performance.mark(amazonqMark.open)
     }
 
-    private async getWebviewContent() {
+    private async getWebviewContent(cspSource: string) {
         const featureConfigData = await featureConfig.getFeatureConfigs()
 
         const isSM = isSageMaker('SMAI')
@@ -122,12 +176,13 @@ export class AmazonQChatViewProvider implements WebviewViewProvider {
             ? 'http://localhost:8080'
             : 'https://file+.vscode-resource.vscode-cdn.net'
 
-        // Script files are allowed by origin (the webview's resource origin, or the developer server). The
-        // startup script in the page is allowed by this value, which is generated for each page.
+        // Script files are allowed by origin: the webview's resource origin, and in developer mode also the
+        // developer server. The startup script in the page is allowed by this value, which is generated for each page.
+        const scriptFileSources = process.env.WEBPACK_DEVELOPER_SERVER ? `${cspSource} ${entrypoint}` : cspSource
         const scriptNonce = crypto.randomBytes(32).toString('base64')
 
         const contentPolicy = `default-src ${entrypoint} data: blob: 'unsafe-inline';
-            script-src ${entrypoint} ${this.cspSource} 'nonce-${scriptNonce}';`
+            script-src ${scriptFileSources} 'nonce-${scriptNonce}';`
 
         return `
         <!DOCTYPE html>
@@ -157,15 +212,39 @@ export class AmazonQChatViewProvider implements WebviewViewProvider {
                 // The nonce is only needed to start this script.
                 document.currentScript.removeAttribute('nonce')
 
+                const vscodeApi = acquireVsCodeApi()
+                const chatUiScript = document.getElementById('${chatUiScriptElementId}')
+
+                // Report a script file that does not load, or something the page policy does not allow, for the extension log.
+                const reportToExtension = (params) => vscodeApi.postMessage({ command: '${chatPageLoadReportCommand}', params })
+                // Reported values leave the page shortened, and without a query string or fragment.
+                const shorten = (value) => String(value).split(/[?#]/)[0].slice(0, 200)
+                chatUiScript.addEventListener('error', () => reportToExtension({ source: 'chatUiScript' }))
+                if (typeof HybridChatAdapter === 'undefined') {
+                    reportToExtension({ source: 'connectorAdapter' })
+                }
+                let policyReportCount = 0
+                document.addEventListener('securitypolicyviolation', (event) => {
+                    if (policyReportCount++ < ${maxChatPagePolicyReports}) {
+                        reportToExtension({ source: 'policy', directive: shorten(event.violatedDirective), blockedUri: shorten(event.blockedURI) })
+                    }
+                })
+
                 let qChat = undefined
                 const init = () => {
-                    const vscodeApi = acquireVsCodeApi()
+                    if (typeof amazonQChat === 'undefined') {
+                        reportToExtension({ source: 'chatUiNotDefined' })
+                    }
                     const hybridChatConnector = new HybridChatAdapter(${(await AuthUtil.instance.getChatAuthState()).amazonQ === 'connected'},${featureConfigData},${welcomeCount},${disclaimerAcknowledged},${regionProfileString},${disabledCommands},${isSMUS},${isSM},vscodeApi.postMessage)
                     const commands = [hybridChatConnector.initialQuickActions[0]]
                     qChat = amazonQChat.createChat(vscodeApi, {os: "${os.platform()}", disclaimerAcknowledged: ${disclaimerAcknowledged}, pairProgrammingAcknowledged: ${pairProgrammingAcknowledged}, deprecationNoticeAcknowledged: ${deprecationNoticeAcknowledged}, agenticMode: true, quickActionCommands: commands, modelSelectionEnabled: ${modelSelectionEnabled}}, hybridChatConnector, ${JSON.stringify(featureConfigData)});
                 }
-                // The Chat UI bundle is deferred, so it loads after this listener is attached.
-                document.getElementById('${chatUiScriptElementId}').addEventListener('load', init)
+                // Start now if the Chat UI bundle has already run, otherwise when it loads.
+                if (typeof amazonQChat === 'undefined') {
+                    chatUiScript.addEventListener('load', init)
+                } else {
+                    init()
+                }
                 window.addEventListener('message', (event) => {
                     /**
                      * special handler that "simulates" reloading the webview when a profile changes.

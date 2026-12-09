@@ -3,7 +3,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { escape as escapeHtml } from 'lodash'
 import { LicenseUtil } from '../../codewhisperer/util/licenseUtil'
+import { parseWebLink } from '../../shared/utilities/vsCodeUtils'
 
 export interface CodeReference {
     licenseName?: string
@@ -26,9 +28,17 @@ export type ChatItemType =
     | 'answer-part'
     | 'code-result'
 
+/** Link to `url` with `text` as its label, or only the label if `url` is not an http(s) link. */
+function toLink(url: string | undefined, text: string | undefined): string {
+    const label = escapeHtml(`${text}`)
+    const href = url?.trim()
+    return href !== undefined && parseWebLink(href)
+        ? `<a href="${escapeHtml(href)}" target="_blank">${label}</a>`
+        : label
+}
+
 export const referenceLogText = (reference: CodeReference) =>
-    `[${new Date().toLocaleString()}] Accepted recommendation from Amazon Q. Code provided with reference under <a href="${LicenseUtil.getLicenseHtml(
+    `[${new Date().toLocaleString()}] Accepted recommendation from Amazon Q. Code provided with reference under ${toLink(
+        LicenseUtil.getLicenseHtml(reference.licenseName),
         reference.licenseName
-    )}" target="_blank">${reference.licenseName}</a> license from repository <a href="${
-        reference.url
-    }" target="_blank">${reference.repository}</a>.<br><br>`
+    )} license from repository ${toLink(reference.url, reference.repository)}.<br><br>`

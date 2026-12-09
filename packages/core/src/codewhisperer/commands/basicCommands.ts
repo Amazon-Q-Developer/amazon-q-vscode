@@ -4,6 +4,7 @@
  */
 
 import * as vscode from 'vscode'
+import { escape as escapeHtml } from 'lodash'
 import { CodewhispererCodeScanIssueApplyFix, Component, telemetry } from '../../shared/telemetry/telemetry'
 import { ExtContext, VSCODE_EXTENSION_ID } from '../../shared/extensions'
 import { Commands, VsCodeCommandArg, placeholder } from '../../shared/vscode/commands2'
@@ -606,10 +607,10 @@ export const applySecurityFix = Commands.declare(
                     const referenceLog =
                         `[${time}] Accepted recommendation ` +
                         CodeWhispererConstants.referenceLogText(
-                            `<br><code>${code}</code><br>`,
-                            reference.licenseName!,
-                            reference.repository!,
-                            fileName,
+                            `<br><code>${escapeHtml(code)}</code><br>`,
+                            escapeHtml(`${reference.licenseName}`),
+                            escapeHtml(`${reference.repository}`),
+                            escapeHtml(fileName),
                             startLine === endLine ? `(line at ${startLine})` : `(lines from ${startLine} to ${endLine})`
                         ) +
                         '<br>'

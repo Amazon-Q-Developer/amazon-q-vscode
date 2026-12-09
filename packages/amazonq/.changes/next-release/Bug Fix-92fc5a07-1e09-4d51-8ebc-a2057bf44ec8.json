@@ -1,0 +1,4 @@
+{
+    "type": "Bug Fix",
+    "description": "Code Reference Log shows referenced code, file paths, license names and repository names as plain text, and links only to web pages"
+}

@@ -27,6 +27,7 @@ window.registerWebviewViewProvider(CommonAuthViewProvider.viewType, provider2, {
 */
 
 import * as vscode from 'vscode'
+import * as crypto from 'crypto'
 import {
     WebviewViewProvider,
     ExtensionContext,
@@ -122,7 +123,6 @@ export class CommonAuthViewProvider implements WebviewViewProvider {
         const resources = Uri.joinPath(this.extensionContext.extensionUri, 'resources')
         webviewView.webview.options = {
             enableScripts: true,
-            enableCommandUris: true,
             localResourceRoots: [dist, resources],
         }
         // register the webview server
@@ -144,18 +144,27 @@ export class CommonAuthViewProvider implements WebviewViewProvider {
         const vueUri = Uri.joinPath(assetsPath, 'dist', 'libs', 'vue.min.js')
         const vueScript = webview.asWebviewUri(vueUri)
 
+        // Files load from the webview's resource origin, and in developer mode also from the developer server. Styles
+        // may be inline because the page's bundle adds them as style elements.
+        const developerServer = serverHostname !== undefined ? ` ${Uri.parse(serverHostname).toString()}` : ''
+        const fileSources = `${webview.cspSource}${developerServer}`
+        const connectSources = serverHostname !== undefined ? `'self'${developerServer} ws:` : `'none'`
+        const scriptNonce = crypto.randomBytes(32).toString('base64')
+        const contentPolicy = `default-src 'none'; connect-src ${connectSources}; img-src ${fileSources} https: data:; script-src ${fileSources} 'nonce-${scriptNonce}'; style-src ${fileSources} 'unsafe-inline'; font-src ${fileSources} 'self' data:;`
+
         return `
             <!DOCTYPE html>
             <html lang="en">
                 <head>
                     <meta charset="UTF-8">
+                    <meta http-equiv="Content-Security-Policy" content="${contentPolicy}">
                     <meta name="viewport" content="width=device-width, initial-scale=1.0">
 
                     <title>Base View Extension</title>
                 </head>
                 <body>
                     <script src="${vueScript.toString()}"></script>  
-                    <script>
+                    <script nonce="${scriptNonce}">
                         const vscode = acquireVsCodeApi();
                     </script>
 

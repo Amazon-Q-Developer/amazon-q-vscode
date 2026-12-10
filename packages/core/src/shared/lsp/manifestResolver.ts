@@ -61,6 +61,7 @@ export class ManifestResolver {
         const resp = await new HttpResourceFetcher(this.manifestURL, {
             showUrl: true,
             timeout: new Timeout(manifestTimeoutMs),
+            verifyTls: true,
         }).getNewETagContent(this.getEtag())
 
         if (!resp.content) {
@@ -69,6 +70,8 @@ export class ManifestResolver {
 
             const localManifest = await this.getLocalManifest(true).catch(() => undefined)
             if (localManifest) {
+                // The server confirmed the stored manifest is current.
+                localManifest.location = 'remote'
                 return localManifest
             } else {
                 // Will emit a `languageServer_setup` result=failed metric...

@@ -270,14 +270,23 @@ export class LanguageServerResolver {
             await fs.mkdir(downloadDirectory)
         }
 
+        const withoutHash = contents.find((content) => !this.getExpectedHash(content))
+        if (withoutHash) {
+            logger.error(
+                `No ${this.hashAlgorithm} hash in the manifest for "${withoutHash.filename}" of '${this.lsName}' v${lspVersion.serverVersion}`
+            )
+            return false
+        }
+
         const fetchTasks = contents.map(async (content) => {
             return {
                 res: await new HttpResourceFetcher(content.url, {
                     showUrl: true,
                     timeout: timeout,
                     throwOnError: true,
+                    verifyTls: true,
                 }).get(),
-                hash: content.hashes[0],
+                hash: this.getExpectedHash(content),
                 filename: content.filename,
             }
         })
@@ -289,17 +298,12 @@ export class LanguageServerResolver {
                 const arrBuffer = await fetchResult.res!.arrayBuffer()
                 const data = Buffer.from(arrBuffer)
 
-                // Skip hash verification if no hash is provided
-                if (!fetchResult.hash) {
-                    return [{ filename: fetchResult.filename, data }]
-                }
-
                 const hash = createHash(this.hashAlgorithm, data)
                 if (hash === fetchResult.hash) {
                     return [{ filename: fetchResult.filename, data }]
                 }
 
-                logger.error('Invalid hash')
+                logger.error(`Invalid hash: "${fetchResult.filename}" of '${this.lsName}' v${lspVersion.serverVersion}`)
                 return []
             })
         if (verifyTasks.length !== contents.length) {
@@ -307,6 +311,9 @@ export class LanguageServerResolver {
         }
 
         const filesToDownload = await lspSetupStage('validate', async () => (await Promise.all(verifyTasks)).flat())
+        if (filesToDownload.length !== contents.length) {
+            return false
+        }
 
         // We were instructed by legal to show this message
         const thirdPartyLicenses = lspVersion.thirdPartyLicenses
@@ -344,7 +351,44 @@ export class LanguageServerResolver {
         )
 
         const allFilesExist = results.every(Boolean)
-        return allFilesExist && this.ensureUnzippedFoldersMatchZip(localCacheDirectory, targetContents)
+        return (
+            allFilesExist &&
+            (await this.cachedFilesMatchManifest(localCacheDirectory, targetContents)) &&
+            this.ensureUnzippedFoldersMatchZip(localCacheDirectory, targetContents)
+        )
+    }
+
+    /**
+     * Compares cached files with the manifest hashes when the manifest came from the server.
+     */
+    private async cachedFilesMatchManifest(localCacheDirectory: string, targetContents: TargetContent[]) {
+        if (this.manifest.location !== 'remote') {
+            return true
+        }
+        for (const content of targetContents) {
+            const expectedHash = this.getExpectedHash(content)
+            if (!expectedHash) {
+                continue
+            }
+            const filePath = `${localCacheDirectory}/${content.filename}`
+            const data = await fs.readFileBytes(filePath).catch(() => undefined)
+            const hash =
+                data && createHash(this.hashAlgorithm, Buffer.from(data.buffer, data.byteOffset, data.byteLength))
+            if (hash !== expectedHash) {
+                logger.warn(`Cached "${filePath}" does not match the manifest hash`)
+                return false
+            }
+        }
+        return true
+    }
+
+    private getExpectedHash(content: TargetContent) {
+        const hashes: unknown = content.hashes
+        return Array.isArray(hashes)
+            ? hashes.find(
+                  (hash): hash is string => typeof hash === 'string' && hash.startsWith(`${this.hashAlgorithm}:`)
+              )
+            : undefined
     }
 
     /**

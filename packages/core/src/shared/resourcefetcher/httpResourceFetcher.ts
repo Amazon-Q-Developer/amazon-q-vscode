@@ -9,6 +9,7 @@ import { ResourceFetcher } from './resourcefetcher'
 import { Timeout, CancelEvent, waitUntil } from '../utilities/timeoutUtils'
 import request, { RequestError } from '../request'
 import { isUserCancelledError } from '../errors'
+import { fetchWithVerifiedTls } from './verifiedTlsFetch'
 
 type RequestHeaders = { eTag?: string; gZip?: boolean }
 
@@ -24,6 +25,7 @@ export class HttpResourceFetcher implements ResourceFetcher<Response> {
      * @param {Timeout} params.timeout Timeout token to abort/cancel the request. Similar to `AbortSignal`.
      * @param {number} params.retries The number of retries a get request should make if one fails
      * @param {boolean} params.throwOnError True if we want to throw if there's request error, defaul to false
+     * @param {boolean} params.verifyTls True to check the server certificate even when `NODE_TLS_REJECT_UNAUTHORIZED=0` is set
      */
     public constructor(
         private readonly url: string,
@@ -32,6 +34,7 @@ export class HttpResourceFetcher implements ResourceFetcher<Response> {
             friendlyName?: string
             timeout?: Timeout
             throwOnError?: boolean
+            verifyTls?: boolean
         }
     ) {
         this.params.throwOnError = this.params.throwOnError ?? false
@@ -105,9 +108,14 @@ export class HttpResourceFetcher implements ResourceFetcher<Response> {
     private async getResponseFromGetRequest(timeout?: Timeout, headers?: RequestHeaders): Promise<Response> {
         return waitUntil(
             () => {
-                const req = request.fetch('GET', this.url, {
-                    headers: this.buildRequestHeaders(headers),
-                })
+                const req = request.fetch(
+                    'GET',
+                    this.url,
+                    {
+                        headers: this.buildRequestHeaders(headers),
+                    },
+                    this.params.verifyTls ? fetchWithVerifiedTls : undefined
+                )
 
                 const cancelListener = timeout?.token.onCancellationRequested((event) => {
                     this.logCancellation(event)

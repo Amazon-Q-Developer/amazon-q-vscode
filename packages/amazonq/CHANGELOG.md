@@ -1,3 +1,7 @@
+## 2.12.0 2026-12-10
+
+- Miscellaneous non-user-facing changes
+
 ## 2.11.0 2026-11-19
 
 - Miscellaneous non-user-facing changes

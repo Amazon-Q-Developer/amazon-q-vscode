@@ -18,7 +18,7 @@ import { SecurityIssueProvider } from './securityIssueProvider'
 import { sasRuleId } from '../models/constants'
 import { escapeMarkdown } from '../../shared/utilities/textUtilities'
 
-export type SecurityViewTreeItem = FileItem | IssueItem | SeverityItem
+export type SecurityViewTreeItem = FileItem | IssueItem | SeverityItem | IgnoredFindingsItem
 type CodeScanIssueWithFilePath = CodeScanIssue & { filePath: string }
 
 export class SecurityIssueTreeViewProvider implements vscode.TreeDataProvider<SecurityViewTreeItem> {
@@ -43,6 +43,10 @@ export class SecurityIssueTreeViewProvider implements vscode.TreeDataProvider<Se
     }
 
     public getChildren(element?: SecurityViewTreeItem | undefined): vscode.ProviderResult<SecurityViewTreeItem[]> {
+        if (element instanceof IgnoredFindingsItem) {
+            return []
+        }
+
         const groupingStrategy = CodeIssueGroupingStrategyState.instance.getState()
         switch (groupingStrategy) {
             case CodeIssueGroupingStrategy.FileLocation:
@@ -63,7 +67,7 @@ export class SecurityIssueTreeViewProvider implements vscode.TreeDataProvider<Se
                 .sort((a, b) => a.filePath.localeCompare(b.filePath) || a.startLine - b.startLine)
                 .map((issue) => new IssueItem(issue.filePath, issue))
         }
-        const result = severities.filter(filterHiddenSeverities).map(
+        const result: SecurityViewTreeItem[] = severities.filter(filterHiddenSeverities).map(
             (severity) =>
                 new SeverityItem(
                     severity,
@@ -79,6 +83,9 @@ export class SecurityIssueTreeViewProvider implements vscode.TreeDataProvider<Se
                     )
                 )
         )
+        if (this.issueProvider.ignoredFindingsCount > 0) {
+            result.unshift(new IgnoredFindingsItem(this.issueProvider.ignoredFindingsCount))
+        }
 
         this._onDidChangeTreeData.fire(result)
         return result
@@ -96,11 +103,14 @@ export class SecurityIssueTreeViewProvider implements vscode.TreeDataProvider<Se
                 .map((issue) => new IssueItem(element.filePath, issue))
         }
 
-        const result = this.issueProvider.issues
+        const result: SecurityViewTreeItem[] = this.issueProvider.issues
             .filter((group) => group.issues.some(filterHiddenSeverities))
             .filter((group) => group.issues.some((issue) => issue.visible))
             .sort((a, b) => a.filePath.localeCompare(b.filePath))
             .map((group) => new FileItem(group.filePath, group.issues.filter(filterHiddenSeverities)))
+        if (this.issueProvider.ignoredFindingsCount > 0) {
+            result.unshift(new IgnoredFindingsItem(this.issueProvider.ignoredFindingsCount))
+        }
         this._onDidChangeTreeData.fire(result)
         return result
     }
@@ -122,6 +132,17 @@ enum ContextValue {
     ISSUE_WITHOUT_FIX = 'issueWithoutFix',
     ISSUE_WITH_FIX_DISABLED = 'issueWithFixDisabled',
     SEVERITY = 'severity',
+    IGNORED_FINDINGS = 'ignoredFindings',
+}
+
+export class IgnoredFindingsItem extends vscode.TreeItem {
+    constructor(public readonly count: number) {
+        super('Some findings could not be displayed', vscode.TreeItemCollapsibleState.None)
+        this.description = `${count} ${count === 1 ? 'finding' : 'findings'} ignored in the latest scan`
+        this.tooltip = `${count} ${count === 1 ? 'finding was' : 'findings were'} ignored because ${count === 1 ? 'its file path could' : 'their file paths could'} not be safely mapped to scanned files.`
+        this.iconPath = new vscode.ThemeIcon('warning')
+        this.contextValue = ContextValue.IGNORED_FINDINGS
+    }
 }
 
 export class SeverityItem extends vscode.TreeItem {

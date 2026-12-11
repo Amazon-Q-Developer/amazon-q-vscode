@@ -23,6 +23,15 @@ export class SecurityIssueProvider {
         this._issues = issues
     }
 
+    private _ignoredFindingsCount = 0
+    public get ignoredFindingsCount() {
+        return this._ignoredFindingsCount
+    }
+
+    public set ignoredFindingsCount(ignoredFindingsCount: number) {
+        this._ignoredFindingsCount = ignoredFindingsCount
+    }
+
     private _id: string = randomUUID()
     public get id() {
         return this._id

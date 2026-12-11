@@ -4,6 +4,8 @@
  */
 
 import * as vscode from 'vscode'
+import * as crypto from 'crypto'
+import { escape as escapeHtml } from 'lodash'
 import { LicenseUtil } from '../util/licenseUtil'
 import * as CodeWhispererConstants from '../models/constants'
 import { CodeWhispererSettings } from '../util/codewhispererSettings'
@@ -13,6 +15,7 @@ import { session } from '../util/codeWhispererSession'
 import CodeWhispererClient from '../client/codewhispererclient'
 import CodeWhispererUserClient from '../client/codewhispereruserclient'
 import { InlineCompletionItemWithReferences } from '@aws/language-server-runtimes-types'
+import { parseWebLink } from '../../shared/utilities/vsCodeUtils'
 
 export class ReferenceLogViewProvider implements vscode.WebviewViewProvider {
     public static readonly viewType = 'aws.codeWhisperer.referenceLog'
@@ -81,19 +84,22 @@ export class ReferenceLogViewProvider implements vscode.WebviewViewProvider {
                 text += `And `
             }
 
-            let license = `<a href=${LicenseUtil.getLicenseHtml(standardReference.licenseName)}>${standardReference.licenseName}</a>`
-            let repository = standardReference.repository?.length ? standardReference.repository : 'unknown'
+            let license = toLink(
+                LicenseUtil.getLicenseHtml(standardReference.licenseName),
+                standardReference.licenseName
+            )
+            let repository = escapeHtml(standardReference.repository?.length ? standardReference.repository : 'unknown')
             if (standardReference.url?.length) {
-                repository = `<a href=${standardReference.url}>${standardReference.repository}</a>`
-                license = `<b><i>${standardReference.licenseName || 'unknown'}</i></b>`
+                repository = toLink(standardReference.url, standardReference.repository)
+                license = `<b><i>${escapeHtml(standardReference.licenseName || 'unknown')}</i></b>`
             }
 
             text +=
                 CodeWhispererConstants.referenceLogText(
-                    `<br><code>${code}</code><br>`,
+                    `<br><code>${escapeHtml(code)}</code><br>`,
                     license,
                     repository,
-                    filePath,
+                    escapeHtml(filePath),
                     lineInfo
                 ) + ' <br>'
         }
@@ -123,23 +129,35 @@ export class ReferenceLogViewProvider implements vscode.WebviewViewProvider {
             }
         }
 
+        const scriptNonce = crypto.randomBytes(32).toString('base64')
+        const contentPolicy = `default-src 'none'; img-src ${webview.cspSource} https: data:; script-src 'nonce-${scriptNonce}'; style-src ${webview.cspSource} 'unsafe-inline'; font-src ${webview.cspSource} data:;`
+
         return `<!DOCTYPE html>
             <html lang="en">
             <head>
+                <meta http-equiv="Content-Security-Policy" content="${contentPolicy}">
                 <link rel="stylesheet" href="${styleVSCodeUri}">
             </head>
             <body>
                 <p>${prompt} </p>
                 <p> ${this._referenceLogs.join('')} </p>
-                <script>
+                <script nonce="${scriptNonce}">
                 const vscode = acquireVsCodeApi();
-                function openSettings() {
+                document.getElementById('${CodeWhispererConstants.referenceLogSettingsLinkId}')?.addEventListener('click', (event) => {
+                    event.preventDefault()
                     vscode.postMessage('aws.explorer.focus')
-                }
+                })
                 </script>
             </body>
             </html>`
     }
+}
+
+/** Link to `url` with `text` as its label, or only the label if `url` is not an http(s) link. */
+function toLink(url: string | undefined, text: string | undefined): string {
+    const label = escapeHtml(`${text}`)
+    const href = url?.trim()
+    return href !== undefined && parseWebLink(href) ? `<a href="${escapeHtml(href)}">${label}</a>` : label
 }
 
 /**

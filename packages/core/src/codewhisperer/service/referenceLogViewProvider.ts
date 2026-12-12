@@ -130,7 +130,7 @@ export class ReferenceLogViewProvider implements vscode.WebviewViewProvider {
         }
 
         const scriptNonce = crypto.randomBytes(32).toString('base64')
-        const contentPolicy = `default-src 'none'; img-src ${webview.cspSource} https: data:; script-src 'nonce-${scriptNonce}'; style-src ${webview.cspSource} 'unsafe-inline'; font-src ${webview.cspSource} data:;`
+        const contentPolicy = `default-src 'none'; img-src ${escapeHtml(webview.cspSource)} https: data:; script-src 'nonce-${scriptNonce}'; style-src ${escapeHtml(webview.cspSource)} 'unsafe-inline'; font-src ${escapeHtml(webview.cspSource)} data:;`
 
         return `<!DOCTYPE html>
             <html lang="en">

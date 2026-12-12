@@ -50,7 +50,7 @@ describe('CommonAuthViewProvider', function () {
     }
 
     function getScripts(html: string): { src?: string; nonce?: string }[] {
-        return [...html.matchAll(/<script([^>]*)>/g)].map((match) => ({
+        return [...html.matchAll(/<script([^>]*)>/gi)].map((match) => ({
             src: /\ssrc="([^"]*)"/.exec(match[1])?.[1],
             nonce: /\snonce="([^"]*)"/.exec(match[1])?.[1],
         }))

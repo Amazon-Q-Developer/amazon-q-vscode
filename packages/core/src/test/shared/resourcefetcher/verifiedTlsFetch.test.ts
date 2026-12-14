@@ -60,6 +60,7 @@ describe('fetchWithVerifiedTls', function () {
     })
 
     it('checks the server certificate even when NODE_TLS_REJECT_UNAUTHORIZED is 0', async function () {
+        // codeql[js/disabling-certificate-validation] Test input: proves the fetcher ignores this setting.
         process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0'
         responses.push({ status: 200, headers: { etag: '"1"' }, body: Buffer.from('content') })
 

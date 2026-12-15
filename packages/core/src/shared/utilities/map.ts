@@ -18,10 +18,10 @@ import type { KeyedCache } from './cacheUtils'
  *   in the case {@link NestedMap.has()} would return false.
  */
 export abstract class NestedMap<Key, Value = { [key: string]: any }> implements MapSync<Key, Value> {
-    private readonly data: { [key: string]: Value | undefined } = {}
+    private readonly data = new Map<string, Value>()
 
     has(key: Key): boolean {
-        return this.data[this.hash(key)] !== undefined
+        return this.data.has(this.hash(key))
     }
 
     /**
@@ -29,19 +29,17 @@ export abstract class NestedMap<Key, Value = { [key: string]: any }> implements 
      * Use {@link has()} to check for existence before calling {@link get()}, if necessary.
      */
     get(key: Key): Value {
-        const actualKey = this.hash(key)
-        const result = this.data[actualKey]
-        return result ?? this.default
+        return this.data.get(this.hash(key)) ?? this.default
     }
 
     set(key: Key, data: Partial<Value>): void {
         const currentData = this.get(key)
-        // deep merge the objects
-        this.data[this.hash(key)] = _.merge(currentData, data)
+        // deep merge into the stored object, so objects already returned by get() see the update
+        this.data.set(this.hash(key), _.merge(currentData, data))
     }
 
     delete(key: Key, reason?: string): void {
-        delete this.data[this.hash(key)]
+        this.data.delete(this.hash(key))
         if (reason) {
             getLogger().debug(`${this.name}: cleared cache, key: %O, reason: ${reason}`, key)
         }

@@ -1,0 +1,4 @@
+{
+    "type": "Bug Fix",
+    "description": "Language server updates are downloaded with certificate verification and installed only if every file matches its checksum in the manifest"
+}

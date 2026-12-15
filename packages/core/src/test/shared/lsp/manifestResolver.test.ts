@@ -5,9 +5,11 @@
 
 import assert from 'assert'
 import sinon from 'sinon'
-import { Manifest, ManifestResolver } from '../../../shared'
+import { Manifest, ManifestResolver, manifestStorageKey } from '../../../shared'
 import { assertTelemetry } from '../../testUtil'
 import { ManifestLocation } from '../../../shared/telemetry'
+import globals from '../../../shared/extensionGlobals'
+import { HttpResourceFetcher } from '../../../shared/resourcefetcher/httpResourceFetcher'
 
 const manifestSchemaVersion = '1.0.0'
 const serverName = 'myLS'
@@ -97,5 +99,27 @@ describe('manifestResolver', function () {
                 result: 'Failed',
             },
         ])
+    })
+})
+
+describe('manifestResolver with an unchanged remote manifest', function () {
+    afterEach(async function () {
+        sinon.restore()
+        await globals.globalState.update(manifestStorageKey, undefined)
+    })
+
+    it('uses the stored manifest as a manifest from the server', async function () {
+        await globals.globalState.update(manifestStorageKey, {
+            [serverName]: { etag: '"1"', content: JSON.stringify(manifestResult('cache')) },
+        })
+        const fetchStub = sinon
+            .stub(HttpResourceFetcher.prototype, 'getNewETagContent')
+            .resolves({ content: undefined, eTag: '"1"' })
+
+        const r = await new ManifestResolver('remote-manifest.com', serverName, '').resolve()
+
+        assert.strictEqual(fetchStub.firstCall.args[0], '"1"')
+        assert.strictEqual(r.location, 'remote')
+        assert.strictEqual(r.manifestSchemaVersion, manifestSchemaVersion)
     })
 })

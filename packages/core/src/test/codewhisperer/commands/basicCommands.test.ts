@@ -27,6 +27,7 @@ import { FakeExtensionContext } from '../../fakeExtensionContext'
 import { testCommand } from '../../shared/vscode/testUtils'
 import { Command, placeholder } from '../../../shared/vscode/commands2'
 import { SecurityPanelViewProvider } from '../../../codewhisperer/views/securityPanelViewProvider'
+import { ReferenceLogViewProvider } from '../../../codewhisperer/service/referenceLogViewProvider'
 import { DefaultCodeWhispererClient } from '../../../codewhisperer/client/codewhisperer'
 import { stub } from '../../utilities/stubber'
 import { AuthUtil } from '../../../codewhisperer/util/authUtil'
@@ -623,6 +624,45 @@ describe('CodeWhisperer-basicCommands', function () {
                 component: 'hover',
                 result: 'Succeeded',
             })
+        })
+
+        it('shows markup in the code, license, repository and file name of a fix reference as text', async function () {
+            const fileName = '<b>sample.py'
+            const textDocumentMock = createMockDocument('first line\n second line\n fourth line', fileName)
+
+            openTextDocumentMock.resolves(textDocumentMock)
+            sandbox.stub(vscode.workspace, 'openTextDocument').value(openTextDocumentMock)
+            sandbox.stub(vscode.WorkspaceEdit.prototype, 'replace').value(replaceMock)
+            applyEditMock.resolves(true)
+            sandbox.stub(vscode.workspace, 'applyEdit').value(applyEditMock)
+            sandbox.stub(diagnosticsProvider, 'removeDiagnostic').value(removeDiagnosticMock)
+            sandbox.stub(SecurityIssueProvider.instance, 'removeIssue').value(removeIssueMock)
+            sandbox.stub(vscode.window, 'showTextDocument').value(showTextDocumentMock)
+            const addReferenceLogMock = sandbox.stub(ReferenceLogViewProvider.instance, 'addReferenceLog')
+
+            targetCommand = testCommand(applySecurityFix)
+            codeScanIssue.suggestedFixes = [
+                {
+                    description: 'fix',
+                    code: '@@ -1,3 +1,3 @@\n first line\n- second line\n+ <b>third</b>\n  fourth line',
+                    references: [
+                        {
+                            licenseName: '<i>license</i>',
+                            repository: '<i>repository</i>',
+                            recommendationContentSpan: { start: 11, end: 24 },
+                        },
+                    ],
+                },
+            ]
+            await targetCommand.execute(codeScanIssue, fileName, 'hover')
+
+            assert.ok(addReferenceLogMock.calledOnce)
+            const referenceLog = addReferenceLogMock.firstCall.args[0]
+            assert.ok(referenceLog.includes('with code <br><code> &lt;b&gt;third&lt;/b&gt;</code><br>'))
+            assert.ok(
+                referenceLog.includes('under &lt;i&gt;license&lt;/i&gt; from repository &lt;i&gt;repository&lt;/i&gt;.')
+            )
+            assert.ok(referenceLog.includes('Added to &lt;b&gt;sample.py (line at 2).'))
         })
 
         it('handles patch failure', async function () {

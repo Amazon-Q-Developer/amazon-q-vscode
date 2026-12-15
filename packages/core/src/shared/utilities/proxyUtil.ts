@@ -19,6 +19,8 @@ interface ProxyConfig {
  */
 export class ProxyUtil {
     private static readonly logger = getLogger('proxyUtil')
+    /** `AWS_CA_BUNDLE` as the extension host started with it, before {@link setProxyEnvironmentVariables} changes it. */
+    private static readonly launchCaBundlePath = process.env.AWS_CA_BUNDLE || undefined
 
     /**
      * Sets proxy environment variables based on VS Code settings for use with the Flare Language Server
@@ -34,6 +36,24 @@ export class ProxyUtil {
         } catch (err) {
             this.logger.error(`Failed to configure proxy: ${err}`)
         }
+    }
+
+    /**
+     * Gets the CA bundle path from the `amazonQ.proxy.certificateAuthority` user setting, if set.
+     */
+    public static getCertificateAuthorityPath(): string | undefined {
+        return (
+            vscode.workspace.getConfiguration('amazonQ').inspect<string>('proxy.certificateAuthority')?.globalValue ||
+            undefined
+        )
+    }
+
+    /**
+     * Gets the `AWS_CA_BUNDLE` path the extension host was started with, if any. Values set later from
+     * Amazon Q settings are not included.
+     */
+    public static getLaunchCaBundlePath(): string | undefined {
+        return this.launchCaBundlePath
     }
 
     /**

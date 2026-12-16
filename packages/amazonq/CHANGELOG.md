@@ -1,3 +1,9 @@
+## 2.13.0 2026-12-16
+
+- **Bug Fix** Chat timing and sign-in state records keep each entry separate, including entries whose names match built-in object property names
+- **Bug Fix** Language server updates are downloaded with certificate verification and installed only if every file matches its checksum in the manifest
+- **Bug Fix** Code Reference Log shows referenced code, file paths, license names and repository names as plain text, and links only to web pages
+
 ## 2.12.0 2026-12-10
 
 - Miscellaneous non-user-facing changes

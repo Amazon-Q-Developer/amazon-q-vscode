@@ -89,6 +89,7 @@ import {
     parseWebLink,
     isTextEditor,
     globals,
+    resolveWorkspaceFilePath,
     setContext,
 } from 'aws-core-vscode/shared'
 import { DefaultAmazonQAppInitContext, messageDispatcher, referenceLogText } from 'aws-core-vscode/amazonq'
@@ -893,7 +894,7 @@ async function handleCompleteResult<T extends ChatResult>(
     disposable.dispose()
 }
 
-async function handleSecurityFindings(
+export async function handleSecurityFindings(
     decryptedMessage: { additionalMessages?: ChatMessage[] },
     languageClient: BaseLanguageClient
 ): Promise<void> {
@@ -910,9 +911,20 @@ async function handleSecurityFindings(
             if (message.body !== undefined) {
                 try {
                     const aggregatedCodeScanIssues: AggregatedCodeScanIssue[] = JSON.parse(message.body)
+                    const validatedCodeScanIssues: AggregatedCodeScanIssue[] = []
                     for (const aggregatedCodeScanIssue of aggregatedCodeScanIssues) {
-                        const document = await vscode.workspace.openTextDocument(aggregatedCodeScanIssue.filePath)
-                        for (const issue of aggregatedCodeScanIssue.issues) {
+                        const canonicalFilePath = await resolveWorkspaceFilePath(aggregatedCodeScanIssue.filePath)
+                        if (!canonicalFilePath) {
+                            languageClient.warn('Ignoring security findings for a file outside the open workspace')
+                            continue
+                        }
+
+                        const validatedCodeScanIssue = {
+                            ...aggregatedCodeScanIssue,
+                            filePath: canonicalFilePath,
+                        }
+                        const document = await vscode.workspace.openTextDocument(canonicalFilePath)
+                        for (const issue of validatedCodeScanIssue.issues) {
                             const isIssueTitleIgnored = CodeWhispererSettings.instance
                                 .getIgnoredSecurityIssues()
                                 .includes(issue.title)
@@ -924,14 +936,17 @@ async function handleSecurityFindings(
 
                             issue.visible = !isIssueTitleIgnored && !isSingleIssueIgnored
                         }
+                        validatedCodeScanIssues.push(validatedCodeScanIssue)
                     }
-                    initSecurityScanRender(
-                        aggregatedCodeScanIssues,
-                        undefined,
-                        CodeAnalysisScope.AGENTIC,
-                        message.messageId.endsWith(CodeWhispererConstants.codeReviewFindingsSuffix)
-                    )
-                    SecurityIssueTreeViewProvider.focus()
+                    if (validatedCodeScanIssues.length > 0) {
+                        initSecurityScanRender(
+                            validatedCodeScanIssues,
+                            undefined,
+                            CodeAnalysisScope.AGENTIC,
+                            message.messageId.endsWith(CodeWhispererConstants.codeReviewFindingsSuffix)
+                        )
+                        SecurityIssueTreeViewProvider.focus()
+                    }
                 } catch (e) {
                     languageClient.info('Failed to parse findings')
                 }

@@ -6,12 +6,16 @@
 import assert from 'assert'
 import * as os from 'os'
 import * as path from 'path'
+import * as sinon from 'sinon'
+import * as vscode from 'vscode'
+import { symlinkSync } from 'fs' // eslint-disable-line no-restricted-imports
 import {
     fileExists,
     getFileDistance,
     getNonexistentFilename,
     isInDirectory,
     makeTemporaryToolkitFolder,
+    resolveWorkspaceFilePath,
     tempDirPath,
     throwOnUnstableFileSystem,
 } from '../../shared/filesystemUtilities'
@@ -117,6 +121,53 @@ describe('filesystemUtilities', function () {
         } else {
             assert.ok(!isInDirectory('/foo/bar/baz/', '/FOO/BAR/BAZ/A.TXT'))
         }
+    })
+
+    describe('resolveWorkspaceFilePath()', function () {
+        let sandbox: sinon.SinonSandbox
+        let workspaceFolder: TestFolder
+        let outsideFolder: TestFolder
+
+        beforeEach(async function () {
+            sandbox = sinon.createSandbox()
+            workspaceFolder = await TestFolder.create()
+            outsideFolder = await TestFolder.create()
+            sandbox.stub(vscode.workspace, 'workspaceFolders').get(() => [
+                {
+                    uri: vscode.Uri.file(workspaceFolder.path),
+                    name: 'workspace',
+                    index: 0,
+                },
+            ])
+        })
+
+        afterEach(function () {
+            sandbox.restore()
+        })
+
+        it('returns the canonical path for a file in the workspace', async function () {
+            const filePath = await workspaceFolder.write('src/app.py')
+
+            assert.strictEqual(await resolveWorkspaceFilePath(filePath), filePath)
+        })
+
+        it('rejects a file outside the workspace', async function () {
+            const filePath = await outsideFolder.write('outside.py')
+
+            assert.strictEqual(await resolveWorkspaceFilePath(filePath), undefined)
+        })
+
+        it('rejects a workspace symlink that resolves outside the workspace', async function () {
+            if (process.platform === 'win32') {
+                this.skip()
+            }
+
+            const outsideFilePath = await outsideFolder.write('outside.py')
+            const symlinkPath = workspaceFolder.pathFrom('outside.py')
+            symlinkSync(outsideFilePath, symlinkPath)
+
+            assert.strictEqual(await resolveWorkspaceFilePath(symlinkPath), undefined)
+        })
     })
 
     describe('getFileDistance', function () {

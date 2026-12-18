@@ -72,6 +72,36 @@ export async function fileExists(p: string): Promise<boolean> {
 }
 
 /**
+ * Resolves an existing file to its canonical path only when it is contained by
+ * one of the currently open workspace folders. Both the file and workspace
+ * folders are canonicalized so symlinks cannot escape the workspace boundary.
+ */
+export async function resolveWorkspaceFilePath(filePath: string): Promise<string | undefined> {
+    try {
+        const canonicalFilePath = await nodeFs.realpath(path.resolve(filePath))
+        const fileStats = await nodeFs.stat(canonicalFilePath)
+        if (!fileStats.isFile()) {
+            return undefined
+        }
+
+        for (const folder of vscode.workspace.workspaceFolders ?? []) {
+            try {
+                const canonicalWorkspacePath = await nodeFs.realpath(folder.uri.fsPath)
+                if (isInDirectory(canonicalWorkspacePath, canonicalFilePath)) {
+                    return canonicalFilePath
+                }
+            } catch {
+                // Ignore workspace folders that cannot be canonicalized.
+            }
+        }
+    } catch {
+        // Missing or inaccessible paths are not valid workspace files.
+    }
+
+    return undefined
+}
+
+/**
  * @deprecated use {@link fs} exist methods instead.
  */
 export async function readFileAsString(pathLike: string): Promise<string> {

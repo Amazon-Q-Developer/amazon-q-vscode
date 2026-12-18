@@ -5,13 +5,26 @@
 
 import assert from 'assert'
 import * as sinon from 'sinon'
+import * as path from 'path'
+import * as vscode from 'vscode'
+import { existsSync, realpathSync, symlinkSync, unlinkSync } from 'fs' // eslint-disable-line no-restricted-imports
 import { BaseLanguageClient } from 'vscode-languageclient'
-import { AuthUtil } from 'aws-core-vscode/codewhisperer'
-import { describeChatMessageForLog, registerMessageListeners } from '../../../../../src/lsp/chat/messages'
+import {
+    AuthUtil,
+    CodeWhispererConstants,
+    SecurityIssueProvider,
+    SecurityIssueTreeViewProvider,
+} from 'aws-core-vscode/codewhisperer'
+import {
+    describeChatMessageForLog,
+    handleSecurityFindings,
+    registerMessageListeners,
+} from '../../../../../src/lsp/chat/messages'
 import { AmazonQChatViewProvider } from '../../../../../src/lsp/chat/webviewProvider'
 import { secondaryAuth, authConnection, AuthFollowUpType } from 'aws-core-vscode/amazonq'
 import { AmazonQPromptSettings, messages } from 'aws-core-vscode/shared'
 import { ResponseError, ShowDocumentParams, ShowDocumentRequest } from '@aws/language-server-runtimes/protocol'
+import { createCodeScanIssue, TestFolder } from 'aws-core-vscode/test'
 
 describe('registerMessageListeners', () => {
     let languageClient: BaseLanguageClient
@@ -21,15 +34,18 @@ describe('registerMessageListeners', () => {
     let showDocumentHandler: (params: ShowDocumentParams) => Promise<ShowDocumentParams | ResponseError>
     let openExternalStub: sinon.SinonStub
     let errorStub: sinon.SinonStub
+    let warnStub: sinon.SinonStub
 
     beforeEach(() => {
         sandbox = sinon.createSandbox()
         errorStub = sandbox.stub()
+        warnStub = sandbox.stub()
         openExternalStub = sandbox.stub()
 
         const onRequestStub = sandbox.stub()
         languageClient = {
             info: sandbox.stub(),
+            warn: warnStub,
             error: errorStub,
             sendNotification: sandbox.stub(),
             onRequest: onRequestStub,
@@ -260,6 +276,107 @@ describe('registerMessageListeners', () => {
 
             assert.ok(result instanceof ResponseError)
             sinon.assert.calledOnce(openExternalStub)
+        })
+    })
+
+    describe('handleSecurityFindings', () => {
+        let outsideFolder: TestFolder
+        let workspacePath: string
+        let symlinkPath: string
+        let focusStub: sinon.SinonStub
+
+        beforeEach(async () => {
+            outsideFolder = await TestFolder.create()
+            assert.ok(vscode.workspace.workspaceFolders)
+            workspacePath = vscode.workspace.workspaceFolders[0].uri.fsPath
+            symlinkPath = path.join(workspacePath, 'security-finding-outside-link.py')
+            SecurityIssueProvider.instance.issues = []
+            focusStub = sandbox.stub(SecurityIssueTreeViewProvider, 'focus')
+        })
+
+        afterEach(() => {
+            SecurityIssueProvider.instance.issues = []
+            if (existsSync(symlinkPath)) {
+                unlinkSync(symlinkPath)
+            }
+        })
+
+        const createFindingsMessage = (filePath: string, suffix: string) => ({
+            additionalMessages: [
+                {
+                    messageId: `test${suffix}`,
+                    body: JSON.stringify([
+                        {
+                            filePath,
+                            issues: [createCodeScanIssue({ startLine: 0, endLine: 1 })],
+                        },
+                    ]),
+                },
+            ],
+        })
+
+        for (const suffix of [
+            CodeWhispererConstants.codeReviewFindingsSuffix,
+            CodeWhispererConstants.displayFindingsSuffix,
+        ]) {
+            it(`renders ${suffix} findings for a file in the workspace`, async () => {
+                const filePath = path.join(workspacePath, 'python3.7-plain-sam-app', 'hello_world', 'app.py')
+
+                await handleSecurityFindings(createFindingsMessage(filePath, suffix), languageClient)
+
+                assert.strictEqual(SecurityIssueProvider.instance.issues.length, 1)
+                assert.strictEqual(SecurityIssueProvider.instance.issues[0].filePath, realpathSync.native(filePath))
+                sinon.assert.calledOnce(focusStub)
+            })
+        }
+
+        it('drops findings for a file outside the workspace', async () => {
+            const filePath = await outsideFolder.write('outside.py', 'print("outside")')
+
+            await handleSecurityFindings(
+                createFindingsMessage(filePath, CodeWhispererConstants.displayFindingsSuffix),
+                languageClient
+            )
+
+            assert.deepStrictEqual(SecurityIssueProvider.instance.issues, [])
+            sinon.assert.calledOnce(warnStub)
+            sinon.assert.notCalled(focusStub)
+        })
+
+        it('drops findings whose traversal resolves outside the workspace', async function () {
+            const outsideFilePath = await outsideFolder.write('traversal.py', 'print("outside")')
+            const relativePath = path.relative(workspacePath, outsideFilePath)
+            if (path.isAbsolute(relativePath)) {
+                this.skip()
+            }
+            const traversalPath = `${workspacePath}${path.sep}${relativePath}`
+
+            await handleSecurityFindings(
+                createFindingsMessage(traversalPath, CodeWhispererConstants.displayFindingsSuffix),
+                languageClient
+            )
+
+            assert.deepStrictEqual(SecurityIssueProvider.instance.issues, [])
+            sinon.assert.calledOnce(warnStub)
+            sinon.assert.notCalled(focusStub)
+        })
+
+        it('drops findings for a workspace symlink that resolves outside the workspace', async function () {
+            if (process.platform === 'win32') {
+                this.skip()
+            }
+
+            const outsideFilePath = await outsideFolder.write('outside.py', 'print("outside")')
+            symlinkSync(outsideFilePath, symlinkPath)
+
+            await handleSecurityFindings(
+                createFindingsMessage(symlinkPath, CodeWhispererConstants.codeReviewFindingsSuffix),
+                languageClient
+            )
+
+            assert.deepStrictEqual(SecurityIssueProvider.instance.issues, [])
+            sinon.assert.calledOnce(warnStub)
+            sinon.assert.notCalled(focusStub)
         })
     })
 

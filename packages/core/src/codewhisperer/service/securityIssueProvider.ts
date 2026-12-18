@@ -6,7 +6,13 @@
 import * as vscode from 'vscode'
 import { AggregatedCodeScanIssue, CodeScanIssue, SuggestedFix } from '../models/model'
 import { randomUUID } from '../../shared/crypto'
-import { displayFindingsDetectorName } from '../models/constants'
+import { CodeAnalysisScope, displayFindingsDetectorName } from '../models/constants'
+import { resolveWorkspaceFilePath } from '../../shared/filesystemUtilities'
+
+export interface ValidatedSecurityIssue {
+    issue: CodeScanIssue
+    filePath: string
+}
 
 export class SecurityIssueProvider {
     static #instance: SecurityIssueProvider
@@ -39,6 +45,38 @@ export class SecurityIssueProvider {
 
     public set id(id: string) {
         this._id = id
+    }
+
+    /**
+     * Resolves command arguments back to the finding stored by the provider.
+     * Caller-supplied issue contents are never trusted. Agentic findings are
+     * additionally revalidated against the current workspace boundary.
+     */
+    public async resolveIssueForCommand(
+        requestedIssue: CodeScanIssue,
+        requestedFilePath: string
+    ): Promise<ValidatedSecurityIssue | undefined> {
+        const group = this._issues.find((candidate) => candidate.filePath === requestedFilePath)
+        const issue = group?.issues.find(
+            (candidate) =>
+                candidate.findingId === requestedIssue.findingId &&
+                candidate.detectorId === requestedIssue.detectorId &&
+                candidate.startLine === requestedIssue.startLine &&
+                candidate.endLine === requestedIssue.endLine &&
+                candidate.title === requestedIssue.title
+        )
+        if (!group || !issue) {
+            return undefined
+        }
+
+        if (issue.codeAnalysisScope === CodeAnalysisScope.AGENTIC) {
+            const canonicalFilePath = await resolveWorkspaceFilePath(group.filePath)
+            if (canonicalFilePath !== group.filePath) {
+                return undefined
+            }
+        }
+
+        return { issue, filePath: group.filePath }
     }
 
     public handleDocumentChange(event: vscode.TextDocumentChangeEvent) {

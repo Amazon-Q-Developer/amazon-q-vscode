@@ -8,7 +8,7 @@ import assert from 'assert'
 import * as sinon from 'sinon'
 import * as CodeWhispererConstants from '../../../codewhisperer/models/constants'
 import { createCodeScanIssue, createMockDocument, resetCodeWhispererGlobalVariables } from '../testUtil'
-import { assertTelemetry, assertTelemetryCurried, tryRegister } from '../../testUtil'
+import { assertTelemetry, assertTelemetryCurried, TestFolder, tryRegister } from '../../testUtil'
 import {
     toggleCodeSuggestions,
     showSecurityScan,
@@ -567,6 +567,7 @@ describe('CodeWhisperer-basicCommands', function () {
         let removeIssueMock: sinon.SinonStub
         let codeScanIssue: CodeScanIssue
         let showTextDocumentMock: sinon.SinonStub
+        let confirmApplyFix: boolean
 
         beforeEach(function () {
             sandbox = sinon.createSandbox()
@@ -579,11 +580,25 @@ describe('CodeWhisperer-basicCommands', function () {
                 findingId: randomUUID(),
             })
             showTextDocumentMock = sinon.stub()
+            confirmApplyFix = true
+            getTestWindow().onDidShowMessage((message) => {
+                if (message.message.startsWith('Apply suggested fix to ')) {
+                    if (confirmApplyFix) {
+                        message.selectItem(confirm)
+                    } else {
+                        message.close()
+                    }
+                }
+            })
         })
 
         afterEach(function () {
             sandbox.restore()
         })
+
+        function registerIssue(filePath: string) {
+            SecurityIssueProvider.instance.issues = [{ filePath, issues: [codeScanIssue] }]
+        }
 
         it('should call applySecurityFix command successfully', async function () {
             const fileName = 'sample.py'
@@ -606,6 +621,7 @@ describe('CodeWhisperer-basicCommands', function () {
                     code: '@@ -1,3 +1,3 @@\n first line\n- second line\n+ third line\n  fourth line',
                 },
             ]
+            registerIssue(fileName)
             await targetCommand.execute(codeScanIssue, fileName, 'hover')
             assert.ok(
                 replaceMock.calledOnceWith(
@@ -617,6 +633,12 @@ describe('CodeWhisperer-basicCommands', function () {
             assert.ok(applyEditMock.calledOnce)
             assert.ok(removeDiagnosticMock.calledOnceWith(textDocumentMock.uri, codeScanIssue))
             assert.ok(removeIssueMock.calledOnce)
+            const confirmation = getTestWindow().shownMessages.find(
+                (message) => message.message === 'Apply suggested fix to sample.py?'
+            )
+            assert.ok(confirmation?.modal)
+            assert.ok(confirmation.detail?.includes(fileName))
+            assert.ok(confirmation.detail?.includes(codeScanIssue.suggestedFixes[0].code!))
 
             assertTelemetry('codewhisperer_codeScanIssueApplyFix', {
                 detectorId: codeScanIssue.detectorId,
@@ -654,6 +676,7 @@ describe('CodeWhisperer-basicCommands', function () {
                     ],
                 },
             ]
+            registerIssue(fileName)
             await targetCommand.execute(codeScanIssue, fileName, 'hover')
 
             assert.ok(addReferenceLogMock.calledOnce)
@@ -679,9 +702,14 @@ describe('CodeWhisperer-basicCommands', function () {
                     description: 'dummy',
                 },
             ]
+            registerIssue('test.py')
             await targetCommand.execute(codeScanIssue, 'test.py', 'webview')
 
-            assert.strictEqual(getTestWindow().shownMessages[0].message, 'Failed to apply suggested code fix.')
+            assert.ok(
+                getTestWindow().shownMessages.some(
+                    (message) => message.message === 'Failed to apply suggested code fix.'
+                )
+            )
             assertTelemetry('codewhisperer_codeScanIssueApplyFix', {
                 detectorId: codeScanIssue.detectorId,
                 findingId: codeScanIssue.findingId,
@@ -710,6 +738,7 @@ describe('CodeWhisperer-basicCommands', function () {
                     description: 'dummy',
                 },
             ]
+            registerIssue('test.py')
             await targetCommand.execute(codeScanIssue, 'test.py', 'webview')
             assertTelemetry('codewhisperer_codeScanIssueApplyFix', {
                 result: 'Succeeded',
@@ -735,6 +764,7 @@ describe('CodeWhisperer-basicCommands', function () {
                     code: '@@ -1,3 +1,3 @@\n first line\n- second line\n+ third line\n  fourth line',
                 },
             ]
+            registerIssue(fileName)
             await targetCommand.execute(codeScanIssue, fileName, 'quickfix')
 
             assert.ok(replaceMock.calledOnce)
@@ -800,6 +830,7 @@ def execute_input_compliant():
                     description: 'dummy',
                 },
             ]
+            registerIssue(fileName)
             await targetCommand.execute(codeScanIssue, fileName, 'webview')
             assert.ok(
                 replaceMock.calledOnceWith(
@@ -822,6 +853,68 @@ def execute_input_compliant():
                 component: 'webview',
                 result: 'Succeeded',
             })
+        })
+
+        it('does not apply a fix without explicit confirmation', async function () {
+            const fileName = 'sample.py'
+            openTextDocumentMock.resolves(createMockDocument('first line\nsecond line', fileName))
+            sandbox.stub(vscode.workspace, 'openTextDocument').value(openTextDocumentMock)
+            confirmApplyFix = false
+            codeScanIssue.suggestedFixes = [
+                {
+                    description: 'fix',
+                    code: '@@ -1,1 +1,1 @@\n-first line\n+changed line',
+                },
+            ]
+            registerIssue(fileName)
+
+            targetCommand = testCommand(applySecurityFix)
+            await targetCommand.execute(codeScanIssue, fileName, 'hover')
+
+            sinon.assert.notCalled(openTextDocumentMock)
+        })
+
+        it('rejects command arguments that do not match a stored finding', async function () {
+            const fileName = 'sample.py'
+            sandbox.stub(vscode.workspace, 'openTextDocument').value(openTextDocumentMock)
+            codeScanIssue.suggestedFixes = [
+                {
+                    description: 'fix',
+                    code: '@@ -1,1 +1,1 @@\n-first line\n+changed line',
+                },
+            ]
+
+            targetCommand = testCommand(applySecurityFix)
+            await targetCommand.execute(codeScanIssue, fileName, 'hover')
+
+            assert.ok(
+                !getTestWindow().shownMessages.some((message) => message.message.startsWith('Apply suggested fix to '))
+            )
+            sinon.assert.notCalled(openTextDocumentMock)
+            assert.strictEqual(
+                getTestWindow().shownMessages.at(-1)?.message,
+                'Cannot apply fix: the security finding is no longer valid.'
+            )
+        })
+
+        it('rejects a stored agentic finding outside the workspace', async function () {
+            const outsideFolder = await TestFolder.create()
+            const filePath = await outsideFolder.write('outside.py', 'print("outside")')
+            sandbox.stub(vscode.workspace, 'openTextDocument').value(openTextDocumentMock)
+            codeScanIssue.codeAnalysisScope = CodeWhispererConstants.CodeAnalysisScope.AGENTIC
+            registerIssue(filePath)
+
+            targetCommand = testCommand(applySecurityFix)
+            await targetCommand.execute(codeScanIssue, filePath, 'hover')
+
+            sinon.assert.notCalled(openTextDocumentMock)
+            assert.ok(
+                !getTestWindow().shownMessages.some((message) => message.message.startsWith('Apply suggested fix to '))
+            )
+            assert.strictEqual(
+                getTestWindow().shownMessages.at(-1)?.message,
+                'Cannot apply fix: the security finding is no longer valid.'
+            )
         })
     })
 

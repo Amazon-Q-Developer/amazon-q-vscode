@@ -35,16 +35,18 @@ describe('registerMessageListeners', () => {
     let openExternalStub: sinon.SinonStub
     let errorStub: sinon.SinonStub
     let warnStub: sinon.SinonStub
+    let infoStub: sinon.SinonStub
 
     beforeEach(() => {
         sandbox = sinon.createSandbox()
         errorStub = sandbox.stub()
         warnStub = sandbox.stub()
+        infoStub = sandbox.stub()
         openExternalStub = sandbox.stub()
 
         const onRequestStub = sandbox.stub()
         languageClient = {
-            info: sandbox.stub(),
+            info: infoStub,
             warn: warnStub,
             error: errorStub,
             sendNotification: sandbox.stub(),
@@ -301,14 +303,18 @@ describe('registerMessageListeners', () => {
             }
         })
 
-        const createFindingsMessage = (filePath: string, suffix: string) => ({
+        const createFindingsMessage = (
+            filePath: string,
+            suffix: string,
+            issue: unknown = createCodeScanIssue({ startLine: 0, endLine: 1 })
+        ) => ({
             additionalMessages: [
                 {
                     messageId: `test${suffix}`,
                     body: JSON.stringify([
                         {
                             filePath,
-                            issues: [createCodeScanIssue({ startLine: 0, endLine: 1 })],
+                            issues: [issue],
                         },
                     ]),
                 },
@@ -326,9 +332,61 @@ describe('registerMessageListeners', () => {
 
                 assert.strictEqual(SecurityIssueProvider.instance.issues.length, 1)
                 assert.strictEqual(SecurityIssueProvider.instance.issues[0].filePath, realpathSync.native(filePath))
+                assert.strictEqual(SecurityIssueProvider.instance.issues[0].issues[0].codeAnalysisScope, 'AGENTIC')
                 sinon.assert.calledOnce(focusStub)
             })
         }
+
+        it('normalizes string suggested fixes from the agentic tools', async () => {
+            const filePath = path.join(workspacePath, 'python3.7-plain-sam-app', 'hello_world', 'app.py')
+            const issue = {
+                ...createCodeScanIssue({ startLine: 0, endLine: 1 }),
+                suggestedFixes: ['Use a safer API'],
+            }
+
+            await handleSecurityFindings(
+                createFindingsMessage(filePath, CodeWhispererConstants.displayFindingsSuffix, issue),
+                languageClient
+            )
+
+            assert.deepStrictEqual(SecurityIssueProvider.instance.issues[0].issues[0].suggestedFixes, [
+                { description: 'Use a safer API' },
+            ])
+        })
+
+        it('rejects malformed finding structures', async () => {
+            const filePath = path.join(workspacePath, 'python3.7-plain-sam-app', 'hello_world', 'app.py')
+            const issue = {
+                ...createCodeScanIssue(),
+                startLine: '0',
+            }
+
+            await handleSecurityFindings(
+                createFindingsMessage(filePath, CodeWhispererConstants.displayFindingsSuffix, issue),
+                languageClient
+            )
+
+            assert.deepStrictEqual(SecurityIssueProvider.instance.issues, [])
+            sinon.assert.calledOnce(infoStub)
+            sinon.assert.notCalled(focusStub)
+        })
+
+        it('rejects findings with unexpected properties', async () => {
+            const filePath = path.join(workspacePath, 'python3.7-plain-sam-app', 'hello_world', 'app.py')
+            const issue = {
+                ...createCodeScanIssue({ startLine: 0, endLine: 1 }),
+                unexpectedTarget: '/tmp/other.py',
+            }
+
+            await handleSecurityFindings(
+                createFindingsMessage(filePath, CodeWhispererConstants.displayFindingsSuffix, issue),
+                languageClient
+            )
+
+            assert.deepStrictEqual(SecurityIssueProvider.instance.issues, [])
+            sinon.assert.calledOnce(infoStub)
+            sinon.assert.notCalled(focusStub)
+        })
 
         it('drops findings for a file outside the workspace', async () => {
             const filePath = await outsideFolder.write('outside.py', 'print("outside")')

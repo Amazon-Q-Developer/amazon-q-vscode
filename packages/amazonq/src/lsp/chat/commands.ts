@@ -6,7 +6,7 @@
 import { Commands, globals } from 'aws-core-vscode/shared'
 import { window } from 'vscode'
 import { AmazonQChatViewProvider } from './webviewProvider'
-import { CodeScanIssue, AuthUtil } from 'aws-core-vscode/codewhisperer'
+import { CodeScanIssue, AuthUtil, SecurityIssueProvider } from 'aws-core-vscode/codewhisperer'
 import { getLogger } from 'aws-core-vscode/shared'
 import * as vscode from 'vscode'
 import * as path from 'path'
@@ -77,15 +77,26 @@ async function handleIssueCommand(
     provider: AmazonQChatViewProvider,
     metricName: string
 ) {
-    await focusAmazonQPanel()
-
-    if (issue && filePath) {
-        await openFileWithSelection(issue, filePath)
+    if (!issue || !filePath) {
+        return
     }
 
-    const lineRange = createLineRangeText(issue)
-    const visibleMessageInChat = `_${action} **${issue.title}** issue in **${path.basename(filePath)}** at \`${lineRange}\`_`
-    const contextMessage = `${contextPrompt} Code issue - ${JSON.stringify(issue)}`
+    const validatedIssue = await SecurityIssueProvider.instance.resolveIssueForCommand(issue, filePath)
+    if (!validatedIssue) {
+        void vscode.window.showErrorMessage('Cannot continue: the security finding is no longer valid.')
+        return
+    }
+
+    const { issue: targetIssue, filePath: targetFilePath } = validatedIssue
+    await focusAmazonQPanel()
+
+    await openFileWithSelection(targetIssue, targetFilePath)
+
+    const lineRange = createLineRangeText(targetIssue)
+    const visibleMessageInChat = `_${action} **${targetIssue.title}** issue in **${path.basename(targetFilePath)}** at \`${lineRange}\`_`
+    const issueForPrompt = { ...targetIssue }
+    delete issueForPrompt.codeAnalysisScope
+    const contextMessage = `${contextPrompt} Code issue - ${JSON.stringify(issueForPrompt)}`
 
     void provider.webview?.postMessage({
         command: 'sendToPrompt',
@@ -101,11 +112,11 @@ async function handleIssueCommand(
     })
 
     telemetry.amazonq_codeReviewTool.emit({
-        findingId: issue.findingId,
-        detectorId: issue.detectorId,
-        ruleId: issue.ruleId,
+        findingId: targetIssue.findingId,
+        detectorId: targetIssue.detectorId,
+        ruleId: targetIssue.ruleId,
         credentialStartUrl: AuthUtil.instance.startUrl,
-        autoDetected: issue.autoDetected,
+        autoDetected: targetIssue.autoDetected,
         result: 'Succeeded',
         reason: metricName,
     } as AmazonqCodeReviewTool)

@@ -76,11 +76,13 @@ import {
     AggregatedCodeScanIssue,
     AuthUtil,
     CodeAnalysisScope,
+    CodeScanIssue,
     CodeWhispererSettings,
     initSecurityScanRender,
     ReferenceLogViewProvider,
     SecurityIssueTreeViewProvider,
     CodeWhispererConstants,
+    severities,
 } from 'aws-core-vscode/codewhisperer'
 import {
     AmazonQPromptSettings,
@@ -894,6 +896,181 @@ async function handleCompleteResult<T extends ChatResult>(
     disposable.dispose()
 }
 
+const securityFindingsLimits = {
+    bodyLength: 10 * 1024 * 1024,
+    groups: 10_000,
+    issues: 10_000,
+    pathLength: 32_768,
+    shortTextLength: 4_096,
+    textLength: 1024 * 1024,
+    suggestedFixLength: 5 * 1024 * 1024,
+} as const
+
+type UnknownRecord = Record<string, unknown>
+
+function asRecord(value: unknown): UnknownRecord {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) {
+        throw new Error('Expected an object')
+    }
+    return value as UnknownRecord
+}
+
+function assertOnlyKeys(value: UnknownRecord, allowedKeys: readonly string[], label: string): void {
+    const unexpectedKey = Object.keys(value).find((key) => !allowedKeys.includes(key))
+    if (unexpectedKey !== undefined) {
+        throw new TypeError(`Unexpected ${label} property: ${unexpectedKey}`)
+    }
+}
+
+function asBoundedString(value: unknown, maxLength: number): string {
+    if (typeof value !== 'string' || value.length > maxLength) {
+        throw new Error('Expected a bounded string')
+    }
+    return value
+}
+
+function asOptionalBoundedString(value: unknown, maxLength: number): string | undefined {
+    return value === undefined || value === null ? undefined : asBoundedString(value, maxLength)
+}
+
+function parseSuggestedFixes(value: unknown): CodeScanIssue['suggestedFixes'] {
+    if (value === undefined) {
+        return []
+    }
+    if (!Array.isArray(value) || value.length > securityFindingsLimits.issues) {
+        throw new Error('Invalid suggested fixes')
+    }
+
+    return value.flatMap((candidate) => {
+        if (candidate === undefined || candidate === null) {
+            return []
+        }
+        if (typeof candidate === 'string') {
+            return [{ description: asBoundedString(candidate, securityFindingsLimits.suggestedFixLength) }]
+        }
+
+        const fix = asRecord(candidate)
+        assertOnlyKeys(fix, ['description', 'code'], 'suggested fix')
+        const description = asBoundedString(fix.description, securityFindingsLimits.textLength)
+        const code = asOptionalBoundedString(fix.code, securityFindingsLimits.suggestedFixLength)
+        return [{ description, ...(code === undefined ? {} : { code }) }]
+    })
+}
+
+function parseSecurityIssue(value: unknown): CodeScanIssue {
+    const issue = asRecord(value)
+    assertOnlyKeys(
+        issue,
+        [
+            'startLine',
+            'endLine',
+            'comment',
+            'title',
+            'description',
+            'detectorId',
+            'detectorName',
+            'findingId',
+            'ruleId',
+            'relatedVulnerabilities',
+            'severity',
+            'recommendation',
+            'suggestedFixes',
+            'visible',
+            'scanJobId',
+            'language',
+            'fixJobId',
+            'autoDetected',
+        ],
+        'security finding'
+    )
+    const startLine = issue.startLine
+    const endLine = issue.endLine
+    if (
+        !Number.isSafeInteger(startLine) ||
+        !Number.isSafeInteger(endLine) ||
+        (startLine as number) < 0 ||
+        (endLine as number) < (startLine as number)
+    ) {
+        throw new Error('Invalid finding line range')
+    }
+
+    const description = asRecord(issue.description)
+    const recommendation = asRecord(issue.recommendation)
+    assertOnlyKeys(description, ['text', 'markdown'], 'finding description')
+    assertOnlyKeys(recommendation, ['text', 'url'], 'finding recommendation')
+    const severity = asBoundedString(issue.severity, securityFindingsLimits.shortTextLength)
+    if (!(severities as readonly string[]).includes(severity)) {
+        throw new Error('Invalid finding severity')
+    }
+
+    if (!Array.isArray(issue.relatedVulnerabilities) || issue.relatedVulnerabilities.length > 1_000) {
+        throw new Error('Invalid related vulnerabilities')
+    }
+    if (issue.autoDetected !== undefined && typeof issue.autoDetected !== 'boolean') {
+        throw new Error('Invalid auto-detected flag')
+    }
+    const relatedVulnerabilities = issue.relatedVulnerabilities.flatMap((candidate) =>
+        candidate === undefined || candidate === null
+            ? []
+            : [asBoundedString(candidate, securityFindingsLimits.shortTextLength)]
+    )
+
+    return {
+        startLine: startLine as number,
+        endLine: endLine as number,
+        comment: asBoundedString(issue.comment, securityFindingsLimits.textLength),
+        title: asBoundedString(issue.title, securityFindingsLimits.shortTextLength),
+        description: {
+            text: asBoundedString(description.text, securityFindingsLimits.textLength),
+            markdown: asBoundedString(description.markdown, securityFindingsLimits.textLength),
+        },
+        detectorId: asOptionalBoundedString(issue.detectorId, securityFindingsLimits.shortTextLength) ?? '',
+        detectorName: asOptionalBoundedString(issue.detectorName, securityFindingsLimits.shortTextLength) ?? '',
+        findingId: asBoundedString(issue.findingId, securityFindingsLimits.shortTextLength),
+        ruleId: asOptionalBoundedString(issue.ruleId, securityFindingsLimits.shortTextLength),
+        relatedVulnerabilities,
+        severity,
+        recommendation: {
+            text: asBoundedString(recommendation.text, securityFindingsLimits.textLength),
+            url: asOptionalBoundedString(recommendation.url, securityFindingsLimits.textLength) ?? '',
+        },
+        suggestedFixes: parseSuggestedFixes(issue.suggestedFixes),
+        visible: false,
+        scanJobId: asBoundedString(issue.scanJobId, securityFindingsLimits.shortTextLength),
+        language: asBoundedString(issue.language, securityFindingsLimits.shortTextLength),
+        fixJobId: asOptionalBoundedString(issue.fixJobId, securityFindingsLimits.shortTextLength),
+        autoDetected: issue.autoDetected,
+    }
+}
+
+function parseSecurityFindings(body: string): AggregatedCodeScanIssue[] {
+    if (body.length > securityFindingsLimits.bodyLength) {
+        throw new Error('Security findings message is too large')
+    }
+
+    const parsed: unknown = JSON.parse(body)
+    if (!Array.isArray(parsed) || parsed.length > securityFindingsLimits.groups) {
+        throw new Error('Invalid security findings message')
+    }
+
+    let issueCount = 0
+    return parsed.map((candidate) => {
+        const group = asRecord(candidate)
+        assertOnlyKeys(group, ['filePath', 'issues'], 'security findings group')
+        if (!Array.isArray(group.issues)) {
+            throw new TypeError('Invalid security findings group')
+        }
+        issueCount += group.issues.length
+        if (issueCount > securityFindingsLimits.issues) {
+            throw new Error('Too many security findings')
+        }
+        return {
+            filePath: asBoundedString(group.filePath, securityFindingsLimits.pathLength),
+            issues: group.issues.map(parseSecurityIssue),
+        }
+    })
+}
+
 export async function handleSecurityFindings(
     decryptedMessage: { additionalMessages?: ChatMessage[] },
     languageClient: BaseLanguageClient
@@ -910,7 +1087,7 @@ export async function handleSecurityFindings(
         ) {
             if (message.body !== undefined) {
                 try {
-                    const aggregatedCodeScanIssues: AggregatedCodeScanIssue[] = JSON.parse(message.body)
+                    const aggregatedCodeScanIssues = parseSecurityFindings(message.body)
                     const validatedCodeScanIssues: AggregatedCodeScanIssue[] = []
                     for (const aggregatedCodeScanIssue of aggregatedCodeScanIssues) {
                         const canonicalFilePath = await resolveWorkspaceFilePath(aggregatedCodeScanIssue.filePath)
@@ -922,9 +1099,16 @@ export async function handleSecurityFindings(
                         const validatedCodeScanIssue = {
                             ...aggregatedCodeScanIssue,
                             filePath: canonicalFilePath,
+                            issues: aggregatedCodeScanIssue.issues.map((issue) => ({
+                                ...issue,
+                                codeAnalysisScope: CodeAnalysisScope.AGENTIC,
+                            })),
                         }
                         const document = await vscode.workspace.openTextDocument(canonicalFilePath)
                         for (const issue of validatedCodeScanIssue.issues) {
+                            if (issue.startLine >= document.lineCount || issue.endLine > document.lineCount) {
+                                throw new Error('Finding line range is outside the target document')
+                            }
                             const isIssueTitleIgnored = CodeWhispererSettings.instance
                                 .getIgnoredSecurityIssues()
                                 .includes(issue.title)

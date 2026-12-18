@@ -582,6 +582,56 @@ describe('registerMessageListeners', () => {
             assert.strictEqual(SecurityIssueProvider.instance.issues[0].issues.length, 0)
             sinon.assert.calledOnce(focusStub)
         })
+
+        it('keeps findings attached when the drive-letter casing differs on Windows', async function () {
+            if (process.platform !== 'win32') {
+                this.skip()
+            }
+
+            const filePath = path.join(workspacePath, 'python3.7-plain-sam-app', 'hello_world', 'app.py')
+            assert.match(filePath, /^[A-Za-z]:[\\/]/)
+            const findingPath = filePath.replace(/^([A-Za-z]):/, (_, driveLetter: string) => {
+                const oppositeCase =
+                    driveLetter === driveLetter.toLowerCase() ? driveLetter.toUpperCase() : driveLetter.toLowerCase()
+                return `${oppositeCase}:`
+            })
+            assert.notStrictEqual(findingPath, filePath)
+
+            await handleSecurityFindings(
+                createFindingsMessage(findingPath, CodeWhispererConstants.displayFindingsSuffix),
+                languageClient
+            )
+
+            const document = await vscode.workspace.openTextDocument(filePath)
+            assert.strictEqual(SecurityIssueProvider.instance.issues[0].filePath, filePath)
+
+            const hover = new SecurityIssueHoverProvider().provideHover(
+                document,
+                new vscode.Position(0, 0),
+                new vscode.CancellationTokenSource().token
+            )
+            assert.strictEqual(hover.contents.length, 1)
+
+            const codeActions = new SecurityIssueCodeActionProvider().provideCodeActions(
+                document,
+                new vscode.Range(0, 0, 0, 0),
+                createCodeActionContext(),
+                new vscode.CancellationTokenSource().token
+            )
+            assert.strictEqual(codeActions.length, 5)
+
+            const changeEvent = createTextDocumentChangeEvent(document, new vscode.Range(0, 0, 0, 0), 'changed')
+            assert.strictEqual(getSecurityDiagnostics(document.uri)?.length, 1)
+            disposeSecurityDiagnostic(changeEvent)
+            assert.strictEqual(
+                getSecurityDiagnostics(document.uri)?.[0].severity,
+                vscode.DiagnosticSeverity.Information
+            )
+
+            SecurityIssueProvider.instance.handleDocumentChange(changeEvent)
+            assert.strictEqual(SecurityIssueProvider.instance.issues[0].issues.length, 0)
+            sinon.assert.calledOnce(focusStub)
+        })
     })
 
     describe('logging MCP server clicks', () => {

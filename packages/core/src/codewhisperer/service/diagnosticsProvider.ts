@@ -8,6 +8,7 @@ import { CodeScanIssue, AggregatedCodeScanIssue } from '../models/model'
 import { CodeAnalysisScope, codewhispererDiagnosticSourceLabel } from '../models/constants'
 import { SecurityIssueTreeViewProvider } from './securityIssueTreeViewProvider'
 import { SecurityIssueProvider } from './securityIssueProvider'
+import { areFilePathsEquivalent } from '../../shared/filesystemUtilities'
 
 export interface SecurityDiagnostic extends vscode.Diagnostic {
     findingId?: string
@@ -111,8 +112,8 @@ export function createSecurityDiagnosticCollection() {
 }
 
 export function disposeSecurityDiagnostic(event: vscode.TextDocumentChangeEvent) {
-    const uri = event.document.uri
-    if (!securityScanRender.initialized || !securityScanRender.securityDiagnosticCollection?.has(uri)) {
+    const uri = findDiagnosticUri(event.document.uri)
+    if (!securityScanRender.initialized || !uri) {
         return
     }
     const currentSecurityDiagnostics = securityScanRender.securityDiagnosticCollection?.get(uri)
@@ -156,6 +157,11 @@ export function disposeSecurityDiagnostic(event: vscode.TextDocumentChangeEvent)
     securityScanRender.securityDiagnosticCollection?.set(uri, newSecurityDiagnostics)
 }
 
+export function getSecurityDiagnostics(uri: vscode.Uri): readonly vscode.Diagnostic[] | undefined {
+    const diagnosticUri = findDiagnosticUri(uri)
+    return diagnosticUri ? securityScanRender.securityDiagnosticCollection?.get(diagnosticUri) : undefined
+}
+
 function getLineOffset(range: vscode.Range, text: string) {
     const originLines = range.end.line - range.start.line + 1
     const changedLines = text.split('\n').length
@@ -163,11 +169,30 @@ function getLineOffset(range: vscode.Range, text: string) {
 }
 
 export function removeDiagnostic(uri: vscode.Uri, issue: CodeScanIssue) {
-    const currentSecurityDiagnostics = securityScanRender.securityDiagnosticCollection?.get(uri)
+    const diagnosticUri = findDiagnosticUri(uri)
+    const currentSecurityDiagnostics = diagnosticUri
+        ? securityScanRender.securityDiagnosticCollection?.get(diagnosticUri)
+        : undefined
     if (currentSecurityDiagnostics) {
         const newSecurityDiagnostics = currentSecurityDiagnostics.filter((diagnostic: SecurityDiagnostic) => {
             return diagnostic.findingId !== issue.findingId
         })
-        securityScanRender.securityDiagnosticCollection?.set(uri, newSecurityDiagnostics)
+        securityScanRender.securityDiagnosticCollection?.set(diagnosticUri!, newSecurityDiagnostics)
     }
+}
+
+function findDiagnosticUri(uri: vscode.Uri): vscode.Uri | undefined {
+    const collection = securityScanRender.securityDiagnosticCollection
+    if (collection?.has(uri)) {
+        return uri
+    }
+
+    if (collection) {
+        for (const [candidateUri] of collection) {
+            if (areFilePathsEquivalent(candidateUri.fsPath, uri.fsPath)) {
+                return candidateUri
+            }
+        }
+    }
+    return undefined
 }

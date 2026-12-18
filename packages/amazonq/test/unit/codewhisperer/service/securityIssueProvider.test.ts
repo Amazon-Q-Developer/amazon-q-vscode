@@ -129,4 +129,22 @@ describe('securityIssueProvider', () => {
             assert.strictEqual(mockProvider.issues[0].issues.length, 2)
         })
     })
+
+    describe('resolveIssueForCommand', () => {
+        it('returns the current stored issue when command arguments contain a stale copy', async () => {
+            const storedIssue = createCodeScanIssue({ title: 'updated title', startLine: 3, endLine: 4 })
+            const staleIssue = createCodeScanIssue({
+                findingId: storedIssue.findingId,
+                title: 'old title',
+                startLine: 1,
+                endLine: 2,
+            })
+            mockProvider.issues = [{ filePath: mockDocument.fileName, issues: [storedIssue] }]
+
+            const result = await mockProvider.resolveIssueForCommand(staleIssue, mockDocument.fileName)
+
+            assert.strictEqual(result?.issue, storedIssue)
+            assert.strictEqual(result?.filePath, mockDocument.fileName)
+        })
+    })
 })

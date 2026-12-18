@@ -13,6 +13,7 @@ import globals from '../shared/extensionGlobals'
 import fs from '../shared/fs/fs'
 import { ToolkitError } from './errors'
 import * as nodeFs from 'fs/promises'
+import { realpathSync } from 'fs' // eslint-disable-line no-restricted-imports
 // Stillk following the old repo as folder name for backward compatibility
 export const tempDirPath = path.join(
     // https://github.com/aws/aws-toolkit-vscode/issues/240
@@ -72,9 +73,11 @@ export async function fileExists(p: string): Promise<boolean> {
 }
 
 /**
- * Resolves an existing file to its canonical path only when it is contained by
- * one of the currently open workspace folders. Both the file and workspace
- * folders are canonicalized so symlinks cannot escape the workspace boundary.
+ * Resolves an existing file to its workspace-relative path only when it is
+ * contained by one of the currently open workspace folders. Both the file and
+ * workspace folders are canonicalized for the containment check so symlinks
+ * cannot escape the workspace boundary, while the returned path keeps the
+ * workspace folder's spelling so it matches VS Code's document identity.
  */
 export async function resolveWorkspaceFilePath(filePath: string): Promise<string | undefined> {
     try {
@@ -88,7 +91,7 @@ export async function resolveWorkspaceFilePath(filePath: string): Promise<string
             try {
                 const canonicalWorkspacePath = await nodeFs.realpath(folder.uri.fsPath)
                 if (isInDirectory(canonicalWorkspacePath, canonicalFilePath)) {
-                    return canonicalFilePath
+                    return path.join(folder.uri.fsPath, path.relative(canonicalWorkspacePath, canonicalFilePath))
                 }
             } catch {
                 // Ignore workspace folders that cannot be canonicalized.
@@ -99,6 +102,19 @@ export async function resolveWorkspaceFilePath(filePath: string): Promise<string
     }
 
     return undefined
+}
+
+/** Compares existing file paths by both their lexical and canonical forms. */
+export function areFilePathsEquivalent(firstPath: string, secondPath: string): boolean {
+    if (pathutils.areEqual(undefined, firstPath, secondPath)) {
+        return true
+    }
+
+    try {
+        return pathutils.areEqual(undefined, realpathSync.native(firstPath), realpathSync.native(secondPath))
+    } catch {
+        return false
+    }
 }
 
 /**

@@ -57,7 +57,7 @@ import { ReferenceHoverProvider } from './service/referenceHoverProvider'
 import { ReferenceInlineProvider } from './service/referenceInlineProvider'
 import {
     disposeSecurityDiagnostic,
-    securityScanRender,
+    getSecurityDiagnostics,
     updateSecurityDiagnosticCollection,
 } from './service/diagnosticsProvider'
 import { SecurityPanelViewProvider, openEditorAtRange } from './views/securityPanelViewProvider'
@@ -85,6 +85,7 @@ import { syncSecurityIssueWebview } from './views/securityIssue/securityIssueWeb
 import { detectCommentAboveLine } from '../shared/utilities/commentUtils'
 import { activateEditTracking } from './nextEditPrediction/activation'
 import { notifySelectDeveloperProfile } from './region/utils'
+import { areFilePathsEquivalent } from '../shared/filesystemUtilities'
 
 let localize: nls.LocalizeFunc
 
@@ -372,9 +373,9 @@ export async function activate(context: ExtContext): Promise<void> {
             // Trigger scan if focus switches to a different file
             vscode.window.onDidChangeActiveTextEditor((editor) => {
                 const codewhispererDiagnostics = editor
-                    ? securityScanRender.securityDiagnosticCollection
-                          ?.get(editor.document.uri)
-                          ?.filter(({ source }) => source === CodeWhispererConstants.codewhispererDiagnosticSourceLabel)
+                    ? getSecurityDiagnostics(editor.document.uri)?.filter(
+                          ({ source }) => source === CodeWhispererConstants.codewhispererDiagnosticSourceLabel
+                      )
                     : undefined
 
                 if (
@@ -442,7 +443,7 @@ export async function activate(context: ExtContext): Promise<void> {
                 if (e.document.uri.scheme !== 'file') {
                     return
                 }
-                const diagnostics = securityScanRender.securityDiagnosticCollection?.get(e.document.uri)
+                const diagnostics = getSecurityDiagnostics(e.document.uri)
                 if (!diagnostics || diagnostics.length === 0) {
                     return
                 }
@@ -453,7 +454,7 @@ export async function activate(context: ExtContext): Promise<void> {
                 await syncSecurityIssueWebview(context)
 
                 toggleIssuesVisibility((issue, filePath) =>
-                    filePath !== e.document.uri.fsPath
+                    !areFilePathsEquivalent(filePath, e.document.uri.fsPath)
                         ? issue.visible
                         : !detectCommentAboveLine(
                               e.document,

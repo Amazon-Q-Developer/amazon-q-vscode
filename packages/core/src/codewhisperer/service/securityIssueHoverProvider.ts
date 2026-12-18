@@ -11,6 +11,7 @@ import { AuthUtil } from '../util/authUtil'
 import { TelemetryHelper } from '../util/telemetryHelper'
 import { SecurityIssueProvider } from './securityIssueProvider'
 import { escapeMarkdown } from '../../shared/utilities/textUtilities'
+import { areFilePathsEquivalent } from '../../shared/filesystemUtilities'
 
 /** The only commands the hover links to; command links to anything else are not run. */
 const hoverCommandIds = [
@@ -36,7 +37,7 @@ export class SecurityIssueHoverProvider implements vscode.HoverProvider {
         const contents: vscode.MarkdownString[] = []
 
         for (const group of this.issueProvider.issues) {
-            if (document.fileName !== group.filePath) {
+            if (!areFilePathsEquivalent(document.fileName, group.filePath)) {
                 continue
             }
 

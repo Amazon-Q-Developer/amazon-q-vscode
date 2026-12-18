@@ -959,30 +959,6 @@ function parseSuggestedFixes(value: unknown): CodeScanIssue['suggestedFixes'] {
 
 function parseSecurityIssue(value: unknown): CodeScanIssue {
     const issue = asRecord(value)
-    assertOnlyKeys(
-        issue,
-        [
-            'startLine',
-            'endLine',
-            'comment',
-            'title',
-            'description',
-            'detectorId',
-            'detectorName',
-            'findingId',
-            'ruleId',
-            'relatedVulnerabilities',
-            'severity',
-            'recommendation',
-            'suggestedFixes',
-            'visible',
-            'scanJobId',
-            'language',
-            'fixJobId',
-            'autoDetected',
-        ],
-        'security finding'
-    )
     const startLine = issue.startLine
     const endLine = issue.endLine
     if (
@@ -1089,25 +1065,31 @@ export async function handleSecurityFindings(
                 try {
                     const aggregatedCodeScanIssues = parseSecurityFindings(message.body)
                     const validatedCodeScanIssues: AggregatedCodeScanIssue[] = []
+                    let ignoredFindingsCount = 0
                     for (const aggregatedCodeScanIssue of aggregatedCodeScanIssues) {
-                        const canonicalFilePath = await resolveWorkspaceFilePath(aggregatedCodeScanIssue.filePath)
-                        if (!canonicalFilePath) {
+                        const resolvedFilePath = await resolveWorkspaceFilePath(aggregatedCodeScanIssue.filePath)
+                        if (!resolvedFilePath) {
+                            ignoredFindingsCount += aggregatedCodeScanIssue.issues.length
                             languageClient.warn('Ignoring security findings for a file outside the open workspace')
                             continue
                         }
 
+                        const document = await vscode.workspace.openTextDocument(resolvedFilePath)
                         const validatedCodeScanIssue = {
                             ...aggregatedCodeScanIssue,
-                            filePath: canonicalFilePath,
+                            filePath: resolvedFilePath,
                             issues: aggregatedCodeScanIssue.issues.map((issue) => ({
                                 ...issue,
                                 codeAnalysisScope: CodeAnalysisScope.AGENTIC,
                             })),
                         }
-                        const document = await vscode.workspace.openTextDocument(canonicalFilePath)
-                        for (const issue of validatedCodeScanIssue.issues) {
+                        validatedCodeScanIssue.issues = validatedCodeScanIssue.issues.filter((issue) => {
                             if (issue.startLine >= document.lineCount || issue.endLine > document.lineCount) {
-                                throw new Error('Finding line range is outside the target document')
+                                ignoredFindingsCount++
+                                languageClient.warn(
+                                    'Ignoring security finding with a line range outside the target document'
+                                )
+                                return false
                             }
                             const isIssueTitleIgnored = CodeWhispererSettings.instance
                                 .getIgnoredSecurityIssues()
@@ -1119,15 +1101,19 @@ export async function handleSecurityFindings(
                             )
 
                             issue.visible = !isIssueTitleIgnored && !isSingleIssueIgnored
+                            return true
+                        })
+                        if (validatedCodeScanIssue.issues.length > 0) {
+                            validatedCodeScanIssues.push(validatedCodeScanIssue)
                         }
-                        validatedCodeScanIssues.push(validatedCodeScanIssue)
                     }
-                    if (validatedCodeScanIssues.length > 0) {
+                    if (validatedCodeScanIssues.length > 0 || ignoredFindingsCount > 0) {
                         initSecurityScanRender(
                             validatedCodeScanIssues,
                             undefined,
                             CodeAnalysisScope.AGENTIC,
-                            message.messageId.endsWith(CodeWhispererConstants.codeReviewFindingsSuffix)
+                            message.messageId.endsWith(CodeWhispererConstants.codeReviewFindingsSuffix),
+                            ignoredFindingsCount
                         )
                         SecurityIssueTreeViewProvider.focus()
                     }

@@ -145,10 +145,30 @@ describe('filesystemUtilities', function () {
             sandbox.restore()
         })
 
-        it('returns the canonical path for a file in the workspace', async function () {
+        it('returns the workspace path for a file in the workspace', async function () {
             const filePath = await workspaceFolder.write('src/app.py')
 
             assert.strictEqual(await resolveWorkspaceFilePath(filePath), filePath)
+        })
+
+        it('returns the workspace spelling when the workspace root is a symlink', async function () {
+            if (process.platform === 'win32') {
+                this.skip()
+            }
+
+            const filePath = await workspaceFolder.write('src/app.py')
+            const linkedWorkspacePath = outsideFolder.pathFrom('linked-workspace')
+            symlinkSync(workspaceFolder.path, linkedWorkspacePath, 'dir')
+            sandbox.restore()
+            sandbox.stub(vscode.workspace, 'workspaceFolders').get(() => [
+                {
+                    uri: vscode.Uri.file(linkedWorkspacePath),
+                    name: 'linked-workspace',
+                    index: 0,
+                },
+            ])
+
+            assert.strictEqual(await resolveWorkspaceFilePath(filePath), path.join(linkedWorkspacePath, 'src/app.py'))
         })
 
         it('rejects a file outside the workspace', async function () {

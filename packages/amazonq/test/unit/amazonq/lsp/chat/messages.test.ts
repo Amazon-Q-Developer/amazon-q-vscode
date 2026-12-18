@@ -7,11 +7,15 @@ import assert from 'assert'
 import * as sinon from 'sinon'
 import * as path from 'path'
 import * as vscode from 'vscode'
-import { existsSync, realpathSync, symlinkSync, unlinkSync } from 'fs' // eslint-disable-line no-restricted-imports
+import { existsSync, symlinkSync, unlinkSync } from 'fs' // eslint-disable-line no-restricted-imports
 import { BaseLanguageClient } from 'vscode-languageclient'
 import {
     AuthUtil,
     CodeWhispererConstants,
+    disposeSecurityDiagnostic,
+    getSecurityDiagnostics,
+    SecurityIssueCodeActionProvider,
+    SecurityIssueHoverProvider,
     SecurityIssueProvider,
     SecurityIssueTreeViewProvider,
 } from 'aws-core-vscode/codewhisperer'
@@ -24,7 +28,12 @@ import { AmazonQChatViewProvider } from '../../../../../src/lsp/chat/webviewProv
 import { secondaryAuth, authConnection, AuthFollowUpType } from 'aws-core-vscode/amazonq'
 import { AmazonQPromptSettings, messages } from 'aws-core-vscode/shared'
 import { ResponseError, ShowDocumentParams, ShowDocumentRequest } from '@aws/language-server-runtimes/protocol'
-import { createCodeScanIssue, TestFolder } from 'aws-core-vscode/test'
+import {
+    createCodeActionContext,
+    createCodeScanIssue,
+    createTextDocumentChangeEvent,
+    TestFolder,
+} from 'aws-core-vscode/test'
 
 describe('registerMessageListeners', () => {
     let languageClient: BaseLanguageClient
@@ -293,11 +302,13 @@ describe('registerMessageListeners', () => {
             workspacePath = vscode.workspace.workspaceFolders[0].uri.fsPath
             symlinkPath = path.join(workspacePath, 'security-finding-outside-link.py')
             SecurityIssueProvider.instance.issues = []
+            SecurityIssueProvider.instance.ignoredFindingsCount = 0
             focusStub = sandbox.stub(SecurityIssueTreeViewProvider, 'focus')
         })
 
         afterEach(() => {
             SecurityIssueProvider.instance.issues = []
+            SecurityIssueProvider.instance.ignoredFindingsCount = 0
             if (existsSync(symlinkPath)) {
                 unlinkSync(symlinkPath)
             }
@@ -331,9 +342,24 @@ describe('registerMessageListeners', () => {
                 await handleSecurityFindings(createFindingsMessage(filePath, suffix), languageClient)
 
                 assert.strictEqual(SecurityIssueProvider.instance.issues.length, 1)
-                assert.strictEqual(SecurityIssueProvider.instance.issues[0].filePath, realpathSync.native(filePath))
+                assert.strictEqual(SecurityIssueProvider.instance.issues[0].filePath, filePath)
                 assert.strictEqual(SecurityIssueProvider.instance.issues[0].issues[0].codeAnalysisScope, 'AGENTIC')
                 sinon.assert.calledOnce(focusStub)
+            })
+
+            it(`accepts the ${suffix} issue shape sent by the language server`, async () => {
+                const filePath = path.join(workspacePath, 'python3.7-plain-sam-app', 'hello_world', 'app.py')
+                const issue = {
+                    ...createCodeScanIssue({ startLine: 0, endLine: 1 }),
+                    filePath,
+                    findingContext: { filePath, startLine: 0, endLine: 1 },
+                }
+
+                await handleSecurityFindings(createFindingsMessage(filePath, suffix, issue), languageClient)
+
+                assert.strictEqual(SecurityIssueProvider.instance.issues.length, 1)
+                assert.strictEqual(SecurityIssueProvider.instance.issues[0].issues.length, 1)
+                sinon.assert.notCalled(infoStub)
             })
         }
 
@@ -371,7 +397,7 @@ describe('registerMessageListeners', () => {
             sinon.assert.notCalled(focusStub)
         })
 
-        it('rejects findings with unexpected properties', async () => {
+        it('ignores unused finding properties', async () => {
             const filePath = path.join(workspacePath, 'python3.7-plain-sam-app', 'hello_world', 'app.py')
             const issue = {
                 ...createCodeScanIssue({ startLine: 0, endLine: 1 }),
@@ -383,9 +409,70 @@ describe('registerMessageListeners', () => {
                 languageClient
             )
 
-            assert.deepStrictEqual(SecurityIssueProvider.instance.issues, [])
-            sinon.assert.calledOnce(infoStub)
-            sinon.assert.notCalled(focusStub)
+            assert.strictEqual(SecurityIssueProvider.instance.issues.length, 1)
+            sinon.assert.notCalled(infoStub)
+            sinon.assert.calledOnce(focusStub)
+        })
+
+        it('keeps valid findings when another finding has an invalid line range', async () => {
+            const filePath = path.join(workspacePath, 'python3.7-plain-sam-app', 'hello_world', 'app.py')
+            const document = await vscode.workspace.openTextDocument(filePath)
+            const message = {
+                additionalMessages: [
+                    {
+                        messageId: `test${CodeWhispererConstants.displayFindingsSuffix}`,
+                        body: JSON.stringify([
+                            {
+                                filePath,
+                                issues: [
+                                    createCodeScanIssue({ findingId: 'valid', startLine: 0, endLine: 1 }),
+                                    createCodeScanIssue({
+                                        findingId: 'invalid',
+                                        startLine: document.lineCount,
+                                        endLine: document.lineCount,
+                                    }),
+                                ],
+                            },
+                        ]),
+                    },
+                ],
+            }
+
+            await handleSecurityFindings(message, languageClient)
+
+            assert.deepStrictEqual(
+                SecurityIssueProvider.instance.issues[0].issues.map((issue) => issue.findingId),
+                ['valid']
+            )
+            assert.strictEqual(SecurityIssueProvider.instance.ignoredFindingsCount, 1)
+            sinon.assert.calledOnce(focusStub)
+        })
+
+        it('renders valid findings and counts skipped files without opening them', async () => {
+            const validFilePath = path.join(workspacePath, 'python3.7-plain-sam-app', 'hello_world', 'app.py')
+            const outsideFilePath = await outsideFolder.write('outside.py', 'print("outside")')
+            const openTextDocumentSpy = sandbox.spy(vscode.workspace, 'openTextDocument')
+            const message = {
+                additionalMessages: [
+                    {
+                        messageId: `test${CodeWhispererConstants.displayFindingsSuffix}`,
+                        body: JSON.stringify([
+                            { filePath: validFilePath, issues: [createCodeScanIssue({ findingId: 'valid' })] },
+                            { filePath: outsideFilePath, issues: [createCodeScanIssue({ findingId: 'outside' })] },
+                        ]),
+                    },
+                ],
+            }
+
+            await handleSecurityFindings(message, languageClient)
+
+            assert.deepStrictEqual(
+                SecurityIssueProvider.instance.issues.flatMap(({ issues }) => issues.map((issue) => issue.findingId)),
+                ['valid']
+            )
+            assert.strictEqual(SecurityIssueProvider.instance.ignoredFindingsCount, 1)
+            assert.ok(!openTextDocumentSpy.getCalls().some((call) => call.firstArg === outsideFilePath))
+            sinon.assert.calledOnce(focusStub)
         })
 
         it('drops findings for a file outside the workspace', async () => {
@@ -397,8 +484,9 @@ describe('registerMessageListeners', () => {
             )
 
             assert.deepStrictEqual(SecurityIssueProvider.instance.issues, [])
+            assert.strictEqual(SecurityIssueProvider.instance.ignoredFindingsCount, 1)
             sinon.assert.calledOnce(warnStub)
-            sinon.assert.notCalled(focusStub)
+            sinon.assert.calledOnce(focusStub)
         })
 
         it('drops findings whose traversal resolves outside the workspace', async function () {
@@ -415,8 +503,9 @@ describe('registerMessageListeners', () => {
             )
 
             assert.deepStrictEqual(SecurityIssueProvider.instance.issues, [])
+            assert.strictEqual(SecurityIssueProvider.instance.ignoredFindingsCount, 1)
             sinon.assert.calledOnce(warnStub)
-            sinon.assert.notCalled(focusStub)
+            sinon.assert.calledOnce(focusStub)
         })
 
         it('drops findings for a workspace symlink that resolves outside the workspace', async function () {
@@ -433,8 +522,65 @@ describe('registerMessageListeners', () => {
             )
 
             assert.deepStrictEqual(SecurityIssueProvider.instance.issues, [])
+            assert.strictEqual(SecurityIssueProvider.instance.ignoredFindingsCount, 1)
             sinon.assert.calledOnce(warnStub)
-            sinon.assert.notCalled(focusStub)
+            sinon.assert.calledOnce(focusStub)
+        })
+
+        it('keeps findings attached when the workspace is opened through a symlink', async function () {
+            if (process.platform === 'win32') {
+                this.skip()
+            }
+
+            const linkedWorkspacePath = outsideFolder.pathFrom('linked-workspace')
+            symlinkSync(workspacePath, linkedWorkspacePath, 'dir')
+            sandbox.stub(vscode.workspace, 'workspaceFolders').get(() => [
+                {
+                    uri: vscode.Uri.file(linkedWorkspacePath),
+                    name: 'linked-workspace',
+                    index: 0,
+                },
+            ])
+            const filePath = path.join(linkedWorkspacePath, 'python3.7-plain-sam-app', 'hello_world', 'app.py')
+
+            await handleSecurityFindings(
+                createFindingsMessage(filePath, CodeWhispererConstants.displayFindingsSuffix),
+                languageClient
+            )
+
+            const canonicalDocument = await vscode.workspace.openTextDocument(
+                path.join(workspacePath, 'python3.7-plain-sam-app', 'hello_world', 'app.py')
+            )
+            const hover = new SecurityIssueHoverProvider().provideHover(
+                canonicalDocument,
+                new vscode.Position(0, 0),
+                new vscode.CancellationTokenSource().token
+            )
+            assert.strictEqual(hover.contents.length, 1)
+
+            const codeActions = new SecurityIssueCodeActionProvider().provideCodeActions(
+                canonicalDocument,
+                new vscode.Range(0, 0, 0, 0),
+                createCodeActionContext(),
+                new vscode.CancellationTokenSource().token
+            )
+            assert.strictEqual(codeActions.length, 5)
+
+            const changeEvent = createTextDocumentChangeEvent(
+                canonicalDocument,
+                new vscode.Range(0, 0, 0, 0),
+                'changed'
+            )
+            assert.strictEqual(getSecurityDiagnostics(canonicalDocument.uri)?.length, 1)
+            disposeSecurityDiagnostic(changeEvent)
+            assert.strictEqual(
+                getSecurityDiagnostics(canonicalDocument.uri)?.[0].severity,
+                vscode.DiagnosticSeverity.Information
+            )
+
+            SecurityIssueProvider.instance.handleDocumentChange(changeEvent)
+            assert.strictEqual(SecurityIssueProvider.instance.issues[0].issues.length, 0)
+            sinon.assert.calledOnce(focusStub)
         })
     })
 

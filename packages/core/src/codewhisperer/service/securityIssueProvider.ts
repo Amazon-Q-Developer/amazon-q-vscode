@@ -7,7 +7,7 @@ import * as vscode from 'vscode'
 import { AggregatedCodeScanIssue, CodeScanIssue, SuggestedFix } from '../models/model'
 import { randomUUID } from '../../shared/crypto'
 import { CodeAnalysisScope, displayFindingsDetectorName } from '../models/constants'
-import { resolveWorkspaceFilePath } from '../../shared/filesystemUtilities'
+import { areFilePathsEquivalent, resolveWorkspaceFilePath } from '../../shared/filesystemUtilities'
 
 export interface ValidatedSecurityIssue {
     issue: CodeScanIssue
@@ -56,22 +56,14 @@ export class SecurityIssueProvider {
         requestedIssue: CodeScanIssue,
         requestedFilePath: string
     ): Promise<ValidatedSecurityIssue | undefined> {
-        const group = this._issues.find((candidate) => candidate.filePath === requestedFilePath)
-        const issue = group?.issues.find(
-            (candidate) =>
-                candidate.findingId === requestedIssue.findingId &&
-                candidate.detectorId === requestedIssue.detectorId &&
-                candidate.startLine === requestedIssue.startLine &&
-                candidate.endLine === requestedIssue.endLine &&
-                candidate.title === requestedIssue.title
-        )
+        const group = this._issues.find((candidate) => areFilePathsEquivalent(candidate.filePath, requestedFilePath))
+        const issue = group?.issues.find((candidate) => candidate.findingId === requestedIssue.findingId)
         if (!group || !issue) {
             return undefined
         }
 
         if (issue.codeAnalysisScope === CodeAnalysisScope.AGENTIC) {
-            const canonicalFilePath = await resolveWorkspaceFilePath(group.filePath)
-            if (canonicalFilePath !== group.filePath) {
+            if (!(await resolveWorkspaceFilePath(group.filePath))) {
                 return undefined
             }
         }
@@ -98,7 +90,7 @@ export class SecurityIssueProvider {
         )
 
         this._issues = this._issues.map((group) => {
-            if (group.filePath !== event.document.fileName) {
+            if (!areFilePathsEquivalent(group.filePath, event.document.fileName)) {
                 return group
             }
             return {
@@ -167,7 +159,7 @@ export class SecurityIssueProvider {
 
     public removeIssue(uri: vscode.Uri, issue: CodeScanIssue) {
         this._issues = this._issues.map((group) => {
-            if (group.filePath !== uri.fsPath) {
+            if (!areFilePathsEquivalent(group.filePath, uri.fsPath)) {
                 return group
             }
             return {
@@ -179,7 +171,7 @@ export class SecurityIssueProvider {
 
     public updateIssue(issue: CodeScanIssue, filePath?: string) {
         this._issues = this._issues.map((group) => {
-            if (filePath && group.filePath !== filePath) {
+            if (filePath && !areFilePathsEquivalent(group.filePath, filePath)) {
                 return group
             }
             return {
@@ -190,14 +182,14 @@ export class SecurityIssueProvider {
     }
 
     public mergeIssues(newIssues: AggregatedCodeScanIssue) {
-        const existingGroup = this._issues.find((group) => group.filePath === newIssues.filePath)
+        const existingGroup = this._issues.find((group) => areFilePathsEquivalent(group.filePath, newIssues.filePath))
         if (!existingGroup) {
             this._issues.push(newIssues)
             return
         }
 
         this._issues = this._issues.map((group) =>
-            group.filePath !== newIssues.filePath
+            !areFilePathsEquivalent(group.filePath, newIssues.filePath)
                 ? group
                 : {
                       ...group,
@@ -210,14 +202,14 @@ export class SecurityIssueProvider {
     }
 
     public mergeIssuesDisplayFindings(newIssues: AggregatedCodeScanIssue, fromQCA: boolean) {
-        const existingGroup = this._issues.find((group) => group.filePath === newIssues.filePath)
+        const existingGroup = this._issues.find((group) => areFilePathsEquivalent(group.filePath, newIssues.filePath))
         if (!existingGroup) {
             this._issues.push(newIssues)
             return
         }
 
         this._issues = this._issues.map((group) =>
-            group.filePath !== newIssues.filePath
+            !areFilePathsEquivalent(group.filePath, newIssues.filePath)
                 ? group
                 : {
                       ...group,
@@ -235,7 +227,7 @@ export class SecurityIssueProvider {
 
     private isExistingIssue(issue: CodeScanIssue, filePath: string) {
         return this._issues
-            .find((group) => group.filePath === filePath)
+            .find((group) => areFilePathsEquivalent(group.filePath, filePath))
             ?.issues.find(
                 (i) => i.title === issue.title && i.startLine === issue.startLine && i.endLine === issue.endLine
             )

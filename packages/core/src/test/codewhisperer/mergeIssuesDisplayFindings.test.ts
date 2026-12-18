@@ -102,6 +102,21 @@ describe('mergeIssuesDisplayFindings', () => {
             assert.strictEqual(result?.filePath, testFilePath)
         })
 
+        it('resolves an edited finding by its stable finding ID', async () => {
+            const storedIssue = createCodeScanIssue({ title: 'updated title', startLine: 3, endLine: 4 })
+            provider.issues = [{ filePath: testFilePath, issues: [storedIssue] }]
+            const staleIssue = createCodeScanIssue({
+                findingId: storedIssue.findingId,
+                title: 'old title',
+                startLine: 1,
+                endLine: 2,
+            })
+
+            const result = await provider.resolveIssueForCommand(staleIssue, testFilePath)
+
+            assert.strictEqual(result?.issue, storedIssue)
+        })
+
         it('revalidates agentic findings against the current workspace', async () => {
             assert.ok(vscode.workspace.workspaceFolders)
             const filePath = realpathSync.native(

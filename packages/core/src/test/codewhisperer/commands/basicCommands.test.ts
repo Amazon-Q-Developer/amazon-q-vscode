@@ -874,6 +874,29 @@ def execute_input_compliant():
             sinon.assert.notCalled(openTextDocumentMock)
         })
 
+        it('limits the patch preview shown in the confirmation dialog', async function () {
+            const fileName = 'sample.py'
+            confirmApplyFix = false
+            codeScanIssue.suggestedFixes = [
+                {
+                    description: 'fix',
+                    code: 'x'.repeat(25_000),
+                },
+            ]
+            registerIssue(fileName)
+
+            targetCommand = testCommand(applySecurityFix)
+            await targetCommand.execute(codeScanIssue, fileName, 'hover')
+
+            const confirmation = getTestWindow().shownMessages.find((message) =>
+                message.message.startsWith('Apply suggested fix to ')
+            )
+            const detail = confirmation?.detail
+            assert.ok(detail?.includes('[Patch preview truncated]'))
+            assert.ok(detail!.length < 21_000)
+            sinon.assert.notCalled(openTextDocumentMock)
+        })
+
         it('rejects command arguments that do not match a stored finding', async function () {
             const fileName = 'sample.py'
             sandbox.stub(vscode.workspace, 'openTextDocument').value(openTextDocumentMock)

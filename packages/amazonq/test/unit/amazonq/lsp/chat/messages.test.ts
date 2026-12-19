@@ -12,12 +12,14 @@ import { BaseLanguageClient } from 'vscode-languageclient'
 import {
     AuthUtil,
     CodeWhispererConstants,
+    displayFindingsDetectorName,
     disposeSecurityDiagnostic,
     getSecurityDiagnostics,
     SecurityIssueCodeActionProvider,
     SecurityIssueHoverProvider,
     SecurityIssueProvider,
     SecurityIssueTreeViewProvider,
+    securityScanRender,
 } from 'aws-core-vscode/codewhisperer'
 import {
     describeChatMessageForLog,
@@ -303,12 +305,14 @@ describe('registerMessageListeners', () => {
             symlinkPath = path.join(workspacePath, 'security-finding-outside-link.py')
             SecurityIssueProvider.instance.issues = []
             SecurityIssueProvider.instance.ignoredFindingsCount = 0
+            securityScanRender.securityDiagnosticCollection?.clear()
             focusStub = sandbox.stub(SecurityIssueTreeViewProvider, 'focus')
         })
 
         afterEach(() => {
             SecurityIssueProvider.instance.issues = []
             SecurityIssueProvider.instance.ignoredFindingsCount = 0
+            securityScanRender.securityDiagnosticCollection?.clear()
             if (existsSync(symlinkPath)) {
                 unlinkSync(symlinkPath)
             }
@@ -380,27 +384,47 @@ describe('registerMessageListeners', () => {
             ])
         })
 
-        it('rejects malformed finding structures', async () => {
+        it('keeps valid findings when another finding is malformed', async () => {
             const filePath = path.join(workspacePath, 'python3.7-plain-sam-app', 'hello_world', 'app.py')
-            const issue = {
-                ...createCodeScanIssue(),
-                startLine: '0',
+            const message = {
+                additionalMessages: [
+                    {
+                        messageId: `test${CodeWhispererConstants.displayFindingsSuffix}`,
+                        body: JSON.stringify([
+                            {
+                                filePath,
+                                issues: [
+                                    createCodeScanIssue({ findingId: 'valid' }),
+                                    { ...createCodeScanIssue({ findingId: 'malformed' }), startLine: '0' },
+                                ],
+                            },
+                        ]),
+                    },
+                ],
             }
 
-            await handleSecurityFindings(
-                createFindingsMessage(filePath, CodeWhispererConstants.displayFindingsSuffix, issue),
-                languageClient
-            )
+            await handleSecurityFindings(message, languageClient)
 
-            assert.deepStrictEqual(SecurityIssueProvider.instance.issues, [])
-            sinon.assert.calledOnce(infoStub)
-            sinon.assert.notCalled(focusStub)
+            assert.deepStrictEqual(
+                SecurityIssueProvider.instance.issues[0].issues.map((issue) => issue.findingId),
+                ['valid']
+            )
+            sinon.assert.calledOnce(warnStub)
+            sinon.assert.notCalled(infoStub)
+            sinon.assert.calledOnce(focusStub)
         })
 
-        it('ignores unused finding properties', async () => {
+        it('accepts optional fields and ignores unused nested finding properties', async () => {
             const filePath = path.join(workspacePath, 'python3.7-plain-sam-app', 'hello_world', 'app.py')
             const issue = {
-                ...createCodeScanIssue({ startLine: 0, endLine: 1 }),
+                startLine: 0,
+                endLine: 1,
+                title: 'Minimal finding',
+                findingId: 'minimal-finding',
+                severity: 'High',
+                description: { text: 'Description', extra: 'ignored' },
+                recommendation: { extra: 'ignored' },
+                suggestedFixes: [{ code: 'patch', extra: 'ignored' }],
                 unexpectedTarget: '/tmp/other.py',
             }
 
@@ -410,6 +434,13 @@ describe('registerMessageListeners', () => {
             )
 
             assert.strictEqual(SecurityIssueProvider.instance.issues.length, 1)
+            assert.deepStrictEqual(SecurityIssueProvider.instance.issues[0].issues[0].description, {
+                text: 'Description',
+                markdown: '',
+            })
+            assert.deepStrictEqual(SecurityIssueProvider.instance.issues[0].issues[0].suggestedFixes, [
+                { description: '', code: 'patch' },
+            ])
             sinon.assert.notCalled(infoStub)
             sinon.assert.calledOnce(focusStub)
         })
@@ -444,7 +475,53 @@ describe('registerMessageListeners', () => {
                 SecurityIssueProvider.instance.issues[0].issues.map((issue) => issue.findingId),
                 ['valid']
             )
-            assert.strictEqual(SecurityIssueProvider.instance.ignoredFindingsCount, 1)
+            assert.strictEqual(SecurityIssueProvider.instance.ignoredFindingsCount, 0)
+            sinon.assert.calledOnce(focusStub)
+        })
+
+        it('resets ignored findings and focuses the tree for an empty findings message', async () => {
+            SecurityIssueProvider.instance.ignoredFindingsCount = 3
+            const message = {
+                additionalMessages: [
+                    {
+                        messageId: `test${CodeWhispererConstants.displayFindingsSuffix}`,
+                        body: '[]',
+                    },
+                ],
+            }
+
+            await handleSecurityFindings(message, languageClient)
+
+            assert.strictEqual(SecurityIssueProvider.instance.ignoredFindingsCount, 0)
+            sinon.assert.calledOnce(focusStub)
+        })
+
+        it('clears stale display findings when a file has an empty issues list', async () => {
+            const filePath = path.join(workspacePath, 'python3.7-plain-sam-app', 'hello_world', 'app.py')
+            SecurityIssueProvider.instance.issues = [
+                {
+                    filePath,
+                    issues: [
+                        createCodeScanIssue({
+                            findingId: 'stale-display-finding',
+                            detectorName: displayFindingsDetectorName,
+                        }),
+                    ],
+                },
+            ]
+            const message = {
+                additionalMessages: [
+                    {
+                        messageId: `test${CodeWhispererConstants.displayFindingsSuffix}`,
+                        body: JSON.stringify([{ filePath, issues: [] }]),
+                    },
+                ],
+            }
+
+            await handleSecurityFindings(message, languageClient)
+
+            assert.deepStrictEqual(SecurityIssueProvider.instance.issues[0].issues, [])
+            assert.deepStrictEqual(getSecurityDiagnostics(vscode.Uri.file(filePath)), [])
             sinon.assert.calledOnce(focusStub)
         })
 
@@ -548,33 +625,41 @@ describe('registerMessageListeners', () => {
                 languageClient
             )
 
-            const canonicalDocument = await vscode.workspace.openTextDocument(
-                path.join(workspacePath, 'python3.7-plain-sam-app', 'hello_world', 'app.py')
-            )
+            const document = await vscode.workspace.openTextDocument(filePath)
             const hover = new SecurityIssueHoverProvider().provideHover(
-                canonicalDocument,
+                document,
                 new vscode.Position(0, 0),
                 new vscode.CancellationTokenSource().token
             )
-            assert.strictEqual(hover.contents.length, 1)
+            assert.strictEqual(
+                hover.contents.length,
+                1,
+                `stored path: ${SecurityIssueProvider.instance.issues[0]?.filePath}; aliases: ${SecurityIssueProvider.instance.issues[0]?.filePathAliases?.join(', ')}; document path: ${document.fileName}`
+            )
 
             const codeActions = new SecurityIssueCodeActionProvider().provideCodeActions(
-                canonicalDocument,
+                document,
                 new vscode.Range(0, 0, 0, 0),
                 createCodeActionContext(),
                 new vscode.CancellationTokenSource().token
             )
             assert.strictEqual(codeActions.length, 5)
 
-            const changeEvent = createTextDocumentChangeEvent(
-                canonicalDocument,
-                new vscode.Range(0, 0, 0, 0),
-                'changed'
+            const changeEvent = createTextDocumentChangeEvent(document, new vscode.Range(0, 0, 0, 0), 'changed')
+            const diagnosticsBeforeChange = getSecurityDiagnostics(document.uri)
+            assert.strictEqual(
+                diagnosticsBeforeChange?.length,
+                1,
+                diagnosticsBeforeChange
+                    ?.map(
+                        (diagnostic) =>
+                            `${diagnostic.message}:${diagnostic.range.start.line}-${diagnostic.range.end.line}`
+                    )
+                    .join(', ')
             )
-            assert.strictEqual(getSecurityDiagnostics(canonicalDocument.uri)?.length, 1)
             disposeSecurityDiagnostic(changeEvent)
             assert.strictEqual(
-                getSecurityDiagnostics(canonicalDocument.uri)?.[0].severity,
+                getSecurityDiagnostics(document.uri)?.[0].severity,
                 vscode.DiagnosticSeverity.Information
             )
 

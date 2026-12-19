@@ -146,5 +146,33 @@ describe('securityIssueProvider', () => {
             assert.strictEqual(result?.issue, storedIssue)
             assert.strictEqual(result?.filePath, mockDocument.fileName)
         })
+
+        it('uses finding metadata to disambiguate duplicate finding IDs', async () => {
+            const firstIssue = createCodeScanIssue({
+                findingId: 'duplicate-id',
+                startLine: 1,
+                endLine: 2,
+            })
+            const secondIssue = createCodeScanIssue({
+                findingId: 'duplicate-id',
+                startLine: 3,
+                endLine: 4,
+            })
+            mockProvider.issues = [{ filePath: mockDocument.fileName, issues: [firstIssue, secondIssue] }]
+
+            const result = await mockProvider.resolveIssueForCommand(
+                { ...secondIssue, suggestedFixes: [{ description: 'caller supplied' }] },
+                mockDocument.fileName
+            )
+
+            assert.strictEqual(result?.issue, secondIssue)
+        })
+
+        it('rejects duplicate finding IDs when the clicked finding cannot be disambiguated', async () => {
+            const issue = createCodeScanIssue({ findingId: 'duplicate-id' })
+            mockProvider.issues = [{ filePath: mockDocument.fileName, issues: [{ ...issue }, { ...issue }] }]
+
+            assert.strictEqual(await mockProvider.resolveIssueForCommand(issue, mockDocument.fileName), undefined)
+        })
     })
 })

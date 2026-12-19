@@ -8,7 +8,6 @@ import { SecurityIssueProvider } from './securityIssueProvider'
 import { CodeScanIssue } from '../models/model'
 import { Component } from '../../shared/telemetry/telemetry'
 import { amazonqCodeIssueDetailsTabTitle } from '../models/constants'
-import { areFilePathsEquivalent } from '../../shared/filesystemUtilities'
 
 export class SecurityIssueCodeActionProvider implements vscode.CodeActionProvider {
     static #instance: SecurityIssueCodeActionProvider
@@ -25,12 +24,9 @@ export class SecurityIssueCodeActionProvider implements vscode.CodeActionProvide
         _token: vscode.CancellationToken
     ): vscode.CodeAction[] {
         const codeActions: vscode.CodeAction[] = []
+        const group = this.issueProvider.findIssueGroup(document.fileName)
 
-        for (const group of this.issueProvider.issues) {
-            if (!areFilePathsEquivalent(document.fileName, group.filePath)) {
-                continue
-            }
-
+        if (group) {
             for (const issue of group.issues) {
                 if (!issue.visible) {
                     continue

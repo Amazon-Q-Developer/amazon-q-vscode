@@ -542,11 +542,16 @@ export const applySecurityFix = Commands.declare(
             return
         }
 
+        const maxPatchPreviewLength = 20_000
+        const patchPreview =
+            suggestedFix.code.length > maxPatchPreviewLength
+                ? `${suggestedFix.code.slice(0, maxPatchPreviewLength)}\n\n[Patch preview truncated]`
+                : suggestedFix.code
         const confirmation = await vscode.window.showWarningMessage(
             `Apply suggested fix to ${path.basename(targetFilePath)}?`,
             {
                 modal: true,
-                detail: `Target file: ${targetFilePath}\n\nProposed patch:\n${suggestedFix.code}`,
+                detail: `Target file: ${targetFilePath}\n\nProposed patch:\n${patchPreview}`,
             },
             confirm
         )

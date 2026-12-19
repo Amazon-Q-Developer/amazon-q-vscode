@@ -13,7 +13,6 @@ import globals from '../shared/extensionGlobals'
 import fs from '../shared/fs/fs'
 import { ToolkitError } from './errors'
 import * as nodeFs from 'fs/promises'
-import { realpathSync } from 'fs' // eslint-disable-line no-restricted-imports
 // Stillk following the old repo as folder name for backward compatibility
 export const tempDirPath = path.join(
     // https://github.com/aws/aws-toolkit-vscode/issues/240
@@ -104,17 +103,10 @@ export async function resolveWorkspaceFilePath(filePath: string): Promise<string
     return undefined
 }
 
-/** Compares existing file paths by both their lexical and canonical forms. */
-export function areFilePathsEquivalent(firstPath: string, secondPath: string): boolean {
-    if (pathutils.areEqual(undefined, firstPath, secondPath)) {
-        return true
-    }
-
-    try {
-        return pathutils.areEqual(undefined, realpathSync.native(firstPath), realpathSync.native(secondPath))
-    } catch {
-        return false
-    }
+/** Returns a normalized key suitable for matching paths on the current platform. */
+export function getFilePathKey(filePath: string): string {
+    const normalizedPath = pathutils.normalizeSeparator(path.normalize(filePath))
+    return os.platform() === 'win32' ? normalizedPath.toLowerCase() : normalizedPath
 }
 
 /**

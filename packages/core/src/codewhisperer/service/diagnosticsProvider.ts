@@ -8,7 +8,7 @@ import { CodeScanIssue, AggregatedCodeScanIssue } from '../models/model'
 import { CodeAnalysisScope, codewhispererDiagnosticSourceLabel } from '../models/constants'
 import { SecurityIssueTreeViewProvider } from './securityIssueTreeViewProvider'
 import { SecurityIssueProvider } from './securityIssueProvider'
-import { areFilePathsEquivalent } from '../../shared/filesystemUtilities'
+import { getFilePathKey } from '../../shared/filesystemUtilities'
 
 export interface SecurityDiagnostic extends vscode.Diagnostic {
     findingId?: string
@@ -23,6 +23,8 @@ export const securityScanRender: SecurityScanRender = {
     securityDiagnosticCollection: undefined,
     initialized: false,
 }
+
+const diagnosticUrisByPath = new Map<string, vscode.Uri>()
 
 export function initSecurityScanRender(
     securityRecommendationList: AggregatedCodeScanIssue[],
@@ -39,12 +41,16 @@ export function initSecurityScanRender(
     SecurityIssueProvider.instance.ignoredFindingsCount = ignoredFindingsCount
     if (scope === CodeAnalysisScope.FILE_ON_DEMAND && editor) {
         securityScanRender.securityDiagnosticCollection?.delete(editor.document.uri)
+        diagnosticUrisByPath.delete(getFilePathKey(editor.document.uri.fsPath))
     } else if (scope === CodeAnalysisScope.PROJECT) {
         securityScanRender.securityDiagnosticCollection?.clear()
+        diagnosticUrisByPath.clear()
     }
     for (const securityRecommendation of securityRecommendationList) {
-        updateSecurityDiagnosticCollection(securityRecommendation)
         updateSecurityIssuesForProviders(securityRecommendation, scope === CodeAnalysisScope.FILE_AUTO, fromQCA)
+        updateSecurityDiagnosticCollection(
+            SecurityIssueProvider.instance.findIssueGroup(securityRecommendation.filePath) ?? securityRecommendation
+        )
     }
     securityScanRender.initialized = true
     SecurityIssueTreeViewProvider.instance.refresh()
@@ -67,26 +73,17 @@ export function updateSecurityDiagnosticCollection(securityRecommendation: Aggre
     const filePath = securityRecommendation.filePath
     const uri = vscode.Uri.file(filePath)
     const securityDiagnosticCollection = createSecurityDiagnosticCollection()
-    const securityDiagnostics: vscode.Diagnostic[] = vscode.languages
-        .getDiagnostics(uri)
-        .filter((diagnostic) => diagnostic.source === codewhispererDiagnosticSourceLabel)
-    for (const securityIssue of securityRecommendation.issues) {
-        const existingDiagnosticIndex = securityDiagnostics.findIndex(
-            (diagnostic) =>
-                (diagnostic.message === securityIssue.title &&
-                    diagnostic.range.start.line === securityIssue.startLine &&
-                    diagnostic.range.end.line === securityIssue.endLine) ||
-                (diagnostic.message === 'Re-scan to validate the fix: ' + securityIssue.title &&
-                    diagnostic.range.start.line === securityIssue.startLine &&
-                    diagnostic.range.end.line === securityIssue.startLine)
-        )
-        if (existingDiagnosticIndex !== -1) {
-            securityDiagnostics.splice(existingDiagnosticIndex, 1)
+    diagnosticUrisByPath.set(getFilePathKey(filePath), uri)
+    for (const alias of securityRecommendation.filePathAliases ?? []) {
+        const aliasUri = vscode.Uri.file(alias)
+        if (aliasUri.toString() !== uri.toString()) {
+            securityDiagnosticCollection.delete(aliasUri)
         }
-        if (securityIssue.visible) {
-            securityDiagnostics.push(createSecurityDiagnostic(securityIssue))
-        }
+        diagnosticUrisByPath.set(getFilePathKey(alias), uri)
     }
+    const securityDiagnostics = securityRecommendation.issues
+        .filter((securityIssue) => securityIssue.visible)
+        .map(createSecurityDiagnostic)
     securityDiagnosticCollection.set(uri, securityDiagnostics)
 }
 
@@ -183,16 +180,14 @@ export function removeDiagnostic(uri: vscode.Uri, issue: CodeScanIssue) {
 
 function findDiagnosticUri(uri: vscode.Uri): vscode.Uri | undefined {
     const collection = securityScanRender.securityDiagnosticCollection
+    const indexedUri = diagnosticUrisByPath.get(getFilePathKey(uri.fsPath))
+    if (indexedUri) {
+        return indexedUri
+    }
+
     if (collection?.has(uri)) {
         return uri
     }
 
-    if (collection) {
-        for (const [candidateUri] of collection) {
-            if (areFilePathsEquivalent(candidateUri.fsPath, uri.fsPath)) {
-                return candidateUri
-            }
-        }
-    }
     return undefined
 }

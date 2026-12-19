@@ -456,6 +456,8 @@ export interface CodeScanIssue {
 
 export interface AggregatedCodeScanIssue {
     filePath: string
+    /** Alternate validated spellings that VS Code may use for the same file, such as a symlinked workspace path. */
+    filePathAliases?: string[]
     issues: CodeScanIssue[]
 }
 

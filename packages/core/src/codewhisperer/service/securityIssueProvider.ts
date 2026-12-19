@@ -7,7 +7,7 @@ import * as vscode from 'vscode'
 import { AggregatedCodeScanIssue, CodeScanIssue, SuggestedFix } from '../models/model'
 import { randomUUID } from '../../shared/crypto'
 import { CodeAnalysisScope, displayFindingsDetectorName } from '../models/constants'
-import { areFilePathsEquivalent, resolveWorkspaceFilePath } from '../../shared/filesystemUtilities'
+import { getFilePathKey, resolveWorkspaceFilePath } from '../../shared/filesystemUtilities'
 
 export interface ValidatedSecurityIssue {
     issue: CodeScanIssue
@@ -21,12 +21,14 @@ export class SecurityIssueProvider {
     }
 
     private _issues: AggregatedCodeScanIssue[] = []
+    private readonly _issueGroupsByPath = new Map<string, AggregatedCodeScanIssue>()
     public get issues() {
         return this._issues
     }
 
     public set issues(issues: AggregatedCodeScanIssue[]) {
         this._issues = issues
+        this.rebuildIssueGroupIndex()
     }
 
     private _ignoredFindingsCount = 0
@@ -56,8 +58,12 @@ export class SecurityIssueProvider {
         requestedIssue: CodeScanIssue,
         requestedFilePath: string
     ): Promise<ValidatedSecurityIssue | undefined> {
-        const group = this._issues.find((candidate) => areFilePathsEquivalent(candidate.filePath, requestedFilePath))
-        const issue = group?.issues.find((candidate) => candidate.findingId === requestedIssue.findingId)
+        let group = this.findIssueGroup(requestedFilePath)
+        if (!group) {
+            const normalizedRequestedPath = await resolveWorkspaceFilePath(requestedFilePath)
+            group = normalizedRequestedPath ? this.findIssueGroup(normalizedRequestedPath) : undefined
+        }
+        const issue = group ? this.findStoredIssue(group, requestedIssue) : undefined
         if (!group || !issue) {
             return undefined
         }
@@ -69,6 +75,10 @@ export class SecurityIssueProvider {
         }
 
         return { issue, filePath: group.filePath }
+    }
+
+    public findIssueGroup(filePath: string): AggregatedCodeScanIssue | undefined {
+        return this._issueGroupsByPath.get(getFilePathKey(filePath))
     }
 
     public handleDocumentChange(event: vscode.TextDocumentChangeEvent) {
@@ -89,39 +99,33 @@ export class SecurityIssueProvider {
             }
         )
 
-        this._issues = this._issues.map((group) => {
-            if (!areFilePathsEquivalent(group.filePath, event.document.fileName)) {
-                return group
-            }
-            return {
-                ...group,
-                issues: group.issues
-                    .filter((issue) => {
-                        const range = new vscode.Range(
-                            issue.startLine,
-                            0,
-                            issue.startLine === issue.endLine ? issue.endLine + 1 : issue.endLine,
-                            0
-                        )
+        const group = this.findIssueGroup(event.document.fileName)
+        if (!group) {
+            return
+        }
+        group.issues = group.issues
+            .filter((issue) => {
+                const range = new vscode.Range(
+                    issue.startLine,
+                    0,
+                    issue.startLine === issue.endLine ? issue.endLine + 1 : issue.endLine,
+                    0
+                )
 
-                        const intersection = changedRange.intersection(range)
-                        return !(intersection && (/\S/.test(changedText) || changedText === ''))
-                    })
-                    .map((issue) => {
-                        if (issue.startLine < changedRange.end.line) {
-                            return issue
-                        }
-                        return {
-                            ...issue,
-                            startLine: issue.startLine + lineOffset,
-                            endLine: issue.endLine + lineOffset,
-                            suggestedFixes: issue.suggestedFixes.map((fix) =>
-                                this._offsetSuggestedFix(fix, lineOffset)
-                            ),
-                        }
-                    }),
-            }
-        })
+                const intersection = changedRange.intersection(range)
+                return !(intersection && (/\S/.test(changedText) || changedText === ''))
+            })
+            .map((issue) => {
+                if (issue.startLine < changedRange.end.line) {
+                    return issue
+                }
+                return {
+                    ...issue,
+                    startLine: issue.startLine + lineOffset,
+                    endLine: issue.endLine + lineOffset,
+                    suggestedFixes: issue.suggestedFixes.map((fix) => this._offsetSuggestedFix(fix, lineOffset)),
+                }
+            })
     }
 
     private _getLineOffset(range: vscode.Range, text: string) {
@@ -158,78 +162,112 @@ export class SecurityIssueProvider {
     }
 
     public removeIssue(uri: vscode.Uri, issue: CodeScanIssue) {
-        this._issues = this._issues.map((group) => {
-            if (!areFilePathsEquivalent(group.filePath, uri.fsPath)) {
-                return group
+        const group = this.findIssueGroup(uri.fsPath)
+        if (group) {
+            const storedIssue = this.findStoredIssue(group, issue)
+            if (storedIssue) {
+                group.issues = group.issues.filter((candidate) => candidate !== storedIssue)
             }
-            return {
-                ...group,
-                issues: group.issues.filter((i) => i.findingId !== issue.findingId),
-            }
-        })
+        }
     }
 
     public updateIssue(issue: CodeScanIssue, filePath?: string) {
-        this._issues = this._issues.map((group) => {
-            if (filePath && !areFilePathsEquivalent(group.filePath, filePath)) {
-                return group
+        const targetGroup = filePath ? this.findIssueGroup(filePath) : undefined
+        const groups = filePath ? (targetGroup ? [targetGroup] : []) : this._issues
+        for (const group of groups) {
+            const storedIssue = this.findStoredIssue(group, issue)
+            if (storedIssue) {
+                group.issues = group.issues.map((candidate) => (candidate === storedIssue ? issue : candidate))
             }
-            return {
-                ...group,
-                issues: group.issues.map((i) => (i.findingId === issue.findingId ? issue : i)),
-            }
-        })
+        }
     }
 
     public mergeIssues(newIssues: AggregatedCodeScanIssue) {
-        const existingGroup = this._issues.find((group) => areFilePathsEquivalent(group.filePath, newIssues.filePath))
+        const existingGroup = this.findIssueGroupFor(newIssues)
         if (!existingGroup) {
             this._issues.push(newIssues)
+            this.indexIssueGroup(newIssues)
             return
         }
 
-        this._issues = this._issues.map((group) =>
-            !areFilePathsEquivalent(group.filePath, newIssues.filePath)
-                ? group
-                : {
-                      ...group,
-                      issues: [
-                          ...group.issues,
-                          ...newIssues.issues.filter((issue) => !this.isExistingIssue(issue, newIssues.filePath)),
-                      ],
-                  }
-        )
+        this.addFilePathAliases(existingGroup, [newIssues.filePath, ...(newIssues.filePathAliases ?? [])])
+        existingGroup.issues.push(...newIssues.issues.filter((issue) => !this.isExistingIssue(issue, existingGroup)))
     }
 
     public mergeIssuesDisplayFindings(newIssues: AggregatedCodeScanIssue, fromQCA: boolean) {
-        const existingGroup = this._issues.find((group) => areFilePathsEquivalent(group.filePath, newIssues.filePath))
+        const existingGroup = this.findIssueGroupFor(newIssues)
         if (!existingGroup) {
             this._issues.push(newIssues)
+            this.indexIssueGroup(newIssues)
             return
         }
 
-        this._issues = this._issues.map((group) =>
-            !areFilePathsEquivalent(group.filePath, newIssues.filePath)
-                ? group
-                : {
-                      ...group,
-                      issues: [
-                          ...group.issues.filter(
-                              // if the incoming findings are from QCA review, then keep only existing findings from displayFindings
-                              // if the incoming findings are not from QCA review, then keep only the existing QCA findings
-                              (issue) => fromQCA === (issue.detectorName === displayFindingsDetectorName)
-                          ),
-                          ...newIssues.issues,
-                      ],
-                  }
+        this.addFilePathAliases(existingGroup, [newIssues.filePath, ...(newIssues.filePathAliases ?? [])])
+        existingGroup.issues = [
+            ...existingGroup.issues.filter(
+                // if the incoming findings are from QCA review, then keep only existing findings from displayFindings
+                // if the incoming findings are not from QCA review, then keep only the existing QCA findings
+                (issue) => fromQCA === (issue.detectorName === displayFindingsDetectorName)
+            ),
+            ...newIssues.issues,
+        ]
+    }
+
+    private isExistingIssue(issue: CodeScanIssue, group: AggregatedCodeScanIssue) {
+        return group.issues.find(
+            (candidate) =>
+                candidate.title === issue.title &&
+                candidate.startLine === issue.startLine &&
+                candidate.endLine === issue.endLine
         )
     }
 
-    private isExistingIssue(issue: CodeScanIssue, filePath: string) {
-        return this._issues
-            .find((group) => areFilePathsEquivalent(group.filePath, filePath))
-            ?.issues.find(
-                (i) => i.title === issue.title && i.startLine === issue.startLine && i.endLine === issue.endLine
-            )
+    private findStoredIssue(group: AggregatedCodeScanIssue, requestedIssue: CodeScanIssue): CodeScanIssue | undefined {
+        const matchingIssues = group.issues.filter((candidate) => candidate.findingId === requestedIssue.findingId)
+        if (matchingIssues.length === 1) {
+            return matchingIssues[0]
+        }
+
+        const matchingIdentity = matchingIssues.filter(
+            (candidate) =>
+                candidate.title === requestedIssue.title &&
+                candidate.detectorId === requestedIssue.detectorId &&
+                candidate.ruleId === requestedIssue.ruleId &&
+                candidate.startLine === requestedIssue.startLine &&
+                candidate.endLine === requestedIssue.endLine
+        )
+        return matchingIdentity.length === 1 ? matchingIdentity[0] : undefined
+    }
+
+    private rebuildIssueGroupIndex() {
+        this._issueGroupsByPath.clear()
+        for (const group of this._issues) {
+            this.indexIssueGroup(group)
+        }
+    }
+
+    private indexIssueGroup(group: AggregatedCodeScanIssue) {
+        this._issueGroupsByPath.set(getFilePathKey(group.filePath), group)
+        for (const alias of group.filePathAliases ?? []) {
+            this._issueGroupsByPath.set(getFilePathKey(alias), group)
+        }
+    }
+
+    private findIssueGroupFor(group: AggregatedCodeScanIssue): AggregatedCodeScanIssue | undefined {
+        return (
+            this.findIssueGroup(group.filePath) ??
+            group.filePathAliases
+                ?.map((alias) => this.findIssueGroup(alias))
+                .find((candidate) => candidate !== undefined)
+        )
+    }
+
+    private addFilePathAliases(group: AggregatedCodeScanIssue, aliases: string[] | undefined) {
+        for (const alias of aliases ?? []) {
+            if (!(group.filePathAliases ?? []).includes(alias)) {
+                group.filePathAliases = [...(group.filePathAliases ?? []), alias]
+            }
+            this._issueGroupsByPath.set(getFilePathKey(alias), group)
+        }
     }
 }

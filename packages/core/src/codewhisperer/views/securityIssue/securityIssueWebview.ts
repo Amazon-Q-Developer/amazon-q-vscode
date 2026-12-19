@@ -58,7 +58,7 @@ export class SecurityIssueWebview extends VueWebview {
     }
 
     public explainWithQ() {
-        const args = [this.issue]
+        const args = [this.issue, this.filePath]
         void this.navigateToFile()?.then(() => {
             void vscode.commands.executeCommand('aws.amazonq.explainIssue', ...args)
         })
@@ -109,7 +109,7 @@ export class SecurityIssueWebview extends VueWebview {
     }
 
     public generateFix() {
-        const args = [this.issue]
+        const args = [this.issue, this.filePath]
         void this.navigateToFile()?.then(() => {
             void vscode.commands.executeCommand('aws.amazonq.generateFix', ...args)
         })

@@ -915,13 +915,6 @@ function asRecord(value: unknown): UnknownRecord {
     return value as UnknownRecord
 }
 
-function assertOnlyKeys(value: UnknownRecord, allowedKeys: readonly string[], label: string): void {
-    const unexpectedKey = Object.keys(value).find((key) => !allowedKeys.includes(key))
-    if (unexpectedKey !== undefined) {
-        throw new TypeError(`Unexpected ${label} property: ${unexpectedKey}`)
-    }
-}
-
 function asBoundedString(value: unknown, maxLength: number): string {
     if (typeof value !== 'string' || value.length > maxLength) {
         throw new Error('Expected a bounded string')
@@ -950,8 +943,7 @@ function parseSuggestedFixes(value: unknown): CodeScanIssue['suggestedFixes'] {
         }
 
         const fix = asRecord(candidate)
-        assertOnlyKeys(fix, ['description', 'code'], 'suggested fix')
-        const description = asBoundedString(fix.description, securityFindingsLimits.textLength)
+        const description = asOptionalBoundedString(fix.description, securityFindingsLimits.textLength) ?? ''
         const code = asOptionalBoundedString(fix.code, securityFindingsLimits.suggestedFixLength)
         return [{ description, ...(code === undefined ? {} : { code }) }]
     })
@@ -970,22 +962,23 @@ function parseSecurityIssue(value: unknown): CodeScanIssue {
         throw new Error('Invalid finding line range')
     }
 
-    const description = asRecord(issue.description)
-    const recommendation = asRecord(issue.recommendation)
-    assertOnlyKeys(description, ['text', 'markdown'], 'finding description')
-    assertOnlyKeys(recommendation, ['text', 'url'], 'finding recommendation')
+    const description = issue.description === undefined ? {} : asRecord(issue.description)
+    const recommendation = issue.recommendation === undefined ? {} : asRecord(issue.recommendation)
     const severity = asBoundedString(issue.severity, securityFindingsLimits.shortTextLength)
     if (!(severities as readonly string[]).includes(severity)) {
         throw new Error('Invalid finding severity')
     }
 
-    if (!Array.isArray(issue.relatedVulnerabilities) || issue.relatedVulnerabilities.length > 1_000) {
+    if (
+        issue.relatedVulnerabilities !== undefined &&
+        (!Array.isArray(issue.relatedVulnerabilities) || issue.relatedVulnerabilities.length > 1_000)
+    ) {
         throw new Error('Invalid related vulnerabilities')
     }
     if (issue.autoDetected !== undefined && typeof issue.autoDetected !== 'boolean') {
         throw new Error('Invalid auto-detected flag')
     }
-    const relatedVulnerabilities = issue.relatedVulnerabilities.flatMap((candidate) =>
+    const relatedVulnerabilities = (issue.relatedVulnerabilities ?? []).flatMap((candidate) =>
         candidate === undefined || candidate === null
             ? []
             : [asBoundedString(candidate, securityFindingsLimits.shortTextLength)]
@@ -994,11 +987,11 @@ function parseSecurityIssue(value: unknown): CodeScanIssue {
     return {
         startLine: startLine as number,
         endLine: endLine as number,
-        comment: asBoundedString(issue.comment, securityFindingsLimits.textLength),
+        comment: asOptionalBoundedString(issue.comment, securityFindingsLimits.textLength) ?? '',
         title: asBoundedString(issue.title, securityFindingsLimits.shortTextLength),
         description: {
-            text: asBoundedString(description.text, securityFindingsLimits.textLength),
-            markdown: asBoundedString(description.markdown, securityFindingsLimits.textLength),
+            text: asOptionalBoundedString(description.text, securityFindingsLimits.textLength) ?? '',
+            markdown: asOptionalBoundedString(description.markdown, securityFindingsLimits.textLength) ?? '',
         },
         detectorId: asOptionalBoundedString(issue.detectorId, securityFindingsLimits.shortTextLength) ?? '',
         detectorName: asOptionalBoundedString(issue.detectorName, securityFindingsLimits.shortTextLength) ?? '',
@@ -1007,19 +1000,22 @@ function parseSecurityIssue(value: unknown): CodeScanIssue {
         relatedVulnerabilities,
         severity,
         recommendation: {
-            text: asBoundedString(recommendation.text, securityFindingsLimits.textLength),
+            text: asOptionalBoundedString(recommendation.text, securityFindingsLimits.textLength) ?? '',
             url: asOptionalBoundedString(recommendation.url, securityFindingsLimits.textLength) ?? '',
         },
         suggestedFixes: parseSuggestedFixes(issue.suggestedFixes),
         visible: false,
-        scanJobId: asBoundedString(issue.scanJobId, securityFindingsLimits.shortTextLength),
-        language: asBoundedString(issue.language, securityFindingsLimits.shortTextLength),
+        scanJobId: asOptionalBoundedString(issue.scanJobId, securityFindingsLimits.shortTextLength) ?? '',
+        language: asOptionalBoundedString(issue.language, securityFindingsLimits.shortTextLength) ?? '',
         fixJobId: asOptionalBoundedString(issue.fixJobId, securityFindingsLimits.shortTextLength),
         autoDetected: issue.autoDetected,
     }
 }
 
-function parseSecurityFindings(body: string): AggregatedCodeScanIssue[] {
+function parseSecurityFindings(body: string): {
+    findings: AggregatedCodeScanIssue[]
+    malformedFindingsCount: number
+} {
     if (body.length > securityFindingsLimits.bodyLength) {
         throw new Error('Security findings message is too large')
     }
@@ -1030,21 +1026,44 @@ function parseSecurityFindings(body: string): AggregatedCodeScanIssue[] {
     }
 
     let issueCount = 0
-    return parsed.map((candidate) => {
-        const group = asRecord(candidate)
-        assertOnlyKeys(group, ['filePath', 'issues'], 'security findings group')
-        if (!Array.isArray(group.issues)) {
-            throw new TypeError('Invalid security findings group')
+    let malformedFindingsCount = 0
+    const findings: AggregatedCodeScanIssue[] = []
+    for (const candidate of parsed) {
+        try {
+            const group = asRecord(candidate)
+            if (!Array.isArray(group.issues)) {
+                throw new TypeError('Invalid security findings group')
+            }
+            issueCount += group.issues.length
+            if (issueCount > securityFindingsLimits.issues) {
+                throw new Error('Too many security findings')
+            }
+
+            const issues: CodeScanIssue[] = []
+            for (const issue of group.issues) {
+                try {
+                    issues.push(parseSecurityIssue(issue))
+                } catch {
+                    malformedFindingsCount++
+                }
+            }
+            findings.push({
+                filePath: asBoundedString(group.filePath, securityFindingsLimits.pathLength),
+                issues,
+            })
+        } catch (error) {
+            if (error instanceof Error && error.message === 'Too many security findings') {
+                throw error
+            }
+            const rawIssues =
+                candidate && typeof candidate === 'object' && !Array.isArray(candidate)
+                    ? (candidate as UnknownRecord).issues
+                    : undefined
+            const rawIssueCount = Array.isArray(rawIssues) ? rawIssues.length : 1
+            malformedFindingsCount += rawIssueCount
         }
-        issueCount += group.issues.length
-        if (issueCount > securityFindingsLimits.issues) {
-            throw new Error('Too many security findings')
-        }
-        return {
-            filePath: asBoundedString(group.filePath, securityFindingsLimits.pathLength),
-            issues: group.issues.map(parseSecurityIssue),
-        }
-    })
+    }
+    return { findings, malformedFindingsCount }
 }
 
 export async function handleSecurityFindings(
@@ -1063,7 +1082,12 @@ export async function handleSecurityFindings(
         ) {
             if (message.body !== undefined) {
                 try {
-                    const aggregatedCodeScanIssues = parseSecurityFindings(message.body)
+                    const { findings: aggregatedCodeScanIssues, malformedFindingsCount } = parseSecurityFindings(
+                        message.body
+                    )
+                    if (malformedFindingsCount > 0) {
+                        languageClient.warn('Ignoring malformed security findings')
+                    }
                     const validatedCodeScanIssues: AggregatedCodeScanIssue[] = []
                     let ignoredFindingsCount = 0
                     for (const aggregatedCodeScanIssue of aggregatedCodeScanIssues) {
@@ -1074,10 +1098,16 @@ export async function handleSecurityFindings(
                             continue
                         }
 
+                        // VS Code may canonicalize a document path (for example when the workspace is opened
+                        // through a symlink). Store the path VS Code uses so hover, code actions, diagnostics,
+                        // and document-change events can use a fast lexical lookup without filesystem calls.
                         const document = await vscode.workspace.openTextDocument(resolvedFilePath)
                         const validatedCodeScanIssue = {
                             ...aggregatedCodeScanIssue,
-                            filePath: resolvedFilePath,
+                            filePath: document.fileName,
+                            filePathAliases: Array.from(
+                                new Set([aggregatedCodeScanIssue.filePath, resolvedFilePath])
+                            ).filter((filePath) => filePath !== document.fileName),
                             issues: aggregatedCodeScanIssue.issues.map((issue) => ({
                                 ...issue,
                                 codeAnalysisScope: CodeAnalysisScope.AGENTIC,
@@ -1085,7 +1115,6 @@ export async function handleSecurityFindings(
                         }
                         validatedCodeScanIssue.issues = validatedCodeScanIssue.issues.filter((issue) => {
                             if (issue.startLine >= document.lineCount || issue.endLine > document.lineCount) {
-                                ignoredFindingsCount++
                                 languageClient.warn(
                                     'Ignoring security finding with a line range outside the target document'
                                 )
@@ -1103,20 +1132,16 @@ export async function handleSecurityFindings(
                             issue.visible = !isIssueTitleIgnored && !isSingleIssueIgnored
                             return true
                         })
-                        if (validatedCodeScanIssue.issues.length > 0) {
-                            validatedCodeScanIssues.push(validatedCodeScanIssue)
-                        }
+                        validatedCodeScanIssues.push(validatedCodeScanIssue)
                     }
-                    if (validatedCodeScanIssues.length > 0 || ignoredFindingsCount > 0) {
-                        initSecurityScanRender(
-                            validatedCodeScanIssues,
-                            undefined,
-                            CodeAnalysisScope.AGENTIC,
-                            message.messageId.endsWith(CodeWhispererConstants.codeReviewFindingsSuffix),
-                            ignoredFindingsCount
-                        )
-                        SecurityIssueTreeViewProvider.focus()
-                    }
+                    initSecurityScanRender(
+                        validatedCodeScanIssues,
+                        undefined,
+                        CodeAnalysisScope.AGENTIC,
+                        message.messageId.endsWith(CodeWhispererConstants.codeReviewFindingsSuffix),
+                        ignoredFindingsCount
+                    )
+                    SecurityIssueTreeViewProvider.focus()
                 } catch (e) {
                     languageClient.info('Failed to parse findings')
                 }

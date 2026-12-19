@@ -85,7 +85,6 @@ import { syncSecurityIssueWebview } from './views/securityIssue/securityIssueWeb
 import { detectCommentAboveLine } from '../shared/utilities/commentUtils'
 import { activateEditTracking } from './nextEditPrediction/activation'
 import { notifySelectDeveloperProfile } from './region/utils'
-import { areFilePathsEquivalent } from '../shared/filesystemUtilities'
 
 let localize: nls.LocalizeFunc
 
@@ -453,8 +452,9 @@ export async function activate(context: ExtContext): Promise<void> {
                 SecurityIssueTreeViewProvider.instance.refresh()
                 await syncSecurityIssueWebview(context)
 
+                const changedGroup = SecurityIssueProvider.instance.findIssueGroup(e.document.uri.fsPath)
                 toggleIssuesVisibility((issue, filePath) =>
-                    !areFilePathsEquivalent(filePath, e.document.uri.fsPath)
+                    SecurityIssueProvider.instance.findIssueGroup(filePath) !== changedGroup
                         ? issue.visible
                         : !detectCommentAboveLine(
                               e.document,

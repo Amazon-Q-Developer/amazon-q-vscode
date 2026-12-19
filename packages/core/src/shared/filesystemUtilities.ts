@@ -72,6 +72,44 @@ export async function fileExists(p: string): Promise<boolean> {
 }
 
 /**
+ * Resolves an existing file to its workspace-relative path only when it is
+ * contained by one of the currently open workspace folders. Both the file and
+ * workspace folders are canonicalized for the containment check so symlinks
+ * cannot escape the workspace boundary, while the returned path keeps the
+ * workspace folder's spelling so it matches VS Code's document identity.
+ */
+export async function resolveWorkspaceFilePath(filePath: string): Promise<string | undefined> {
+    try {
+        const canonicalFilePath = await nodeFs.realpath(path.resolve(filePath))
+        const fileStats = await nodeFs.stat(canonicalFilePath)
+        if (!fileStats.isFile()) {
+            return undefined
+        }
+
+        for (const folder of vscode.workspace.workspaceFolders ?? []) {
+            try {
+                const canonicalWorkspacePath = await nodeFs.realpath(folder.uri.fsPath)
+                if (isInDirectory(canonicalWorkspacePath, canonicalFilePath)) {
+                    return path.join(folder.uri.fsPath, path.relative(canonicalWorkspacePath, canonicalFilePath))
+                }
+            } catch {
+                // Ignore workspace folders that cannot be canonicalized.
+            }
+        }
+    } catch {
+        // Missing or inaccessible paths are not valid workspace files.
+    }
+
+    return undefined
+}
+
+/** Returns a normalized key suitable for matching paths on the current platform. */
+export function getFilePathKey(filePath: string): string {
+    const normalizedPath = pathutils.normalizeSeparator(path.normalize(filePath))
+    return os.platform() === 'win32' ? normalizedPath.toLowerCase() : normalizedPath
+}
+
+/**
  * @deprecated use {@link fs} exist methods instead.
  */
 export async function readFileAsString(pathLike: string): Promise<string> {

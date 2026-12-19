@@ -520,11 +520,42 @@ export const installAmazonQExtension = Commands.declare(
 export const applySecurityFix = Commands.declare(
     'aws.amazonq.applySecurityFix',
     () => async (issue: CodeScanIssue | IssueItem, filePath: string, source: Component) => {
-        const targetIssue: CodeScanIssue = issue instanceof IssueItem ? issue.issue : issue
-        const targetFilePath: string = issue instanceof IssueItem ? issue.filePath : filePath
+        const requestedIssue: CodeScanIssue = issue instanceof IssueItem ? issue.issue : issue
+        const requestedFilePath: string = issue instanceof IssueItem ? issue.filePath : filePath
         const targetSource: Component = issue instanceof IssueItem ? 'tree' : source
+        if (!requestedIssue || !requestedFilePath) {
+            return
+        }
+
+        const validatedIssue = await SecurityIssueProvider.instance.resolveIssueForCommand(
+            requestedIssue,
+            requestedFilePath
+        )
+        if (!validatedIssue) {
+            void vscode.window.showErrorMessage('Cannot apply fix: the security finding is no longer valid.')
+            return
+        }
+
+        const { issue: targetIssue, filePath: targetFilePath } = validatedIssue
         const [suggestedFix] = targetIssue.suggestedFixes
-        if (!suggestedFix || !targetFilePath || !suggestedFix.code) {
+        if (!suggestedFix?.code) {
+            return
+        }
+
+        const maxPatchPreviewLength = 20_000
+        const patchPreview =
+            suggestedFix.code.length > maxPatchPreviewLength
+                ? `${suggestedFix.code.slice(0, maxPatchPreviewLength)}\n\n[Patch preview truncated]`
+                : suggestedFix.code
+        const confirmation = await vscode.window.showWarningMessage(
+            `Apply suggested fix to ${path.basename(targetFilePath)}?`,
+            {
+                modal: true,
+                detail: `Target file: ${targetFilePath}\n\nProposed patch:\n${patchPreview}`,
+            },
+            confirm
+        )
+        if (confirmation !== confirm) {
             return
         }
 

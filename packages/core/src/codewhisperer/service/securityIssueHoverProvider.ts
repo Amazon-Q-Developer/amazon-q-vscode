@@ -34,12 +34,9 @@ export class SecurityIssueHoverProvider implements vscode.HoverProvider {
         _token: vscode.CancellationToken
     ): vscode.Hover {
         const contents: vscode.MarkdownString[] = []
+        const group = this.issueProvider.findIssueGroup(document.fileName)
 
-        for (const group of this.issueProvider.issues) {
-            if (document.fileName !== group.filePath) {
-                continue
-            }
-
+        if (group) {
             for (const issue of group.issues) {
                 if (!issue.visible) {
                     continue

@@ -9,7 +9,7 @@ import * as vscode from 'vscode'
 import { qTestingFramework } from './framework/framework'
 import sinon from 'sinon'
 import { Messenger } from './framework/messenger'
-import { registerAuthHook, using, closeAllEditors } from 'aws-core-vscode/test'
+import { registerAuthHook, using, closeAllEditors, getTestWindow } from 'aws-core-vscode/test'
 import { isSSOTestEnvironmentAvailable, loginToIdC } from './utils/setup'
 import {
     codewhispererDiagnosticSourceLabel,
@@ -338,7 +338,21 @@ describe('Amazon Q Code Review', function () {
                 assert.ok(addedLines.length + removedLines.length > 0, 'No added or deleted lines found in the diff')
 
                 // Apply the fix
-                await vscode.commands.executeCommand('aws.amazonq.applySecurityFix', updatedIssue, filePath, 'webview')
+                const confirmationHandler = getTestWindow().onDidShowMessage((message) => {
+                    if (message.message.startsWith('Apply suggested fix to ')) {
+                        message.selectItem('Confirm')
+                    }
+                })
+                try {
+                    await vscode.commands.executeCommand(
+                        'aws.amazonq.applySecurityFix',
+                        updatedIssue,
+                        filePath,
+                        'webview'
+                    )
+                } finally {
+                    confirmationHandler.dispose()
+                }
 
                 // Wait for the fix to be applied
                 await new Promise((resolve) => setTimeout(resolve, 1000))

@@ -5,7 +5,7 @@
 import vscode from 'vscode'
 import path from 'path'
 import { applyPatch, parsePatch, type LinesOptions, diffLines, Change } from 'diff'
-import { tempDirPath } from '../filesystemUtilities'
+import { ensureTempDirPath } from '../filesystemUtilities'
 import fs from '../fs/fs'
 import { amazonQDiffScheme } from '../constants'
 import { ContentProvider } from '../../amazonq/commons/controllers/contentController'
@@ -77,7 +77,7 @@ function updatePatchLineNumbers(patch: string, offset: number): string {
 export async function previewDiff(filePath: string, patch: string) {
     const patchedCode = await getPatchedCode(filePath, patch)
     const file = path.parse(filePath)
-    const tmpFilePath = path.join(tempDirPath, `${file.name}_proposed-${Date.now()}${file.ext}`)
+    const tmpFilePath = path.join(ensureTempDirPath(), `${file.name}_proposed-${Date.now()}${file.ext}`)
     const tmpFileUri = vscode.Uri.parse(`${amazonQDiffScheme}:${tmpFilePath}`)
 
     await fs.writeFile(tmpFilePath, patchedCode)

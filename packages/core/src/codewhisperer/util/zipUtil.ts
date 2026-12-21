@@ -4,7 +4,7 @@
  */
 import * as vscode from 'vscode'
 import path from 'path'
-import { tempDirPath } from '../../shared/filesystemUtilities'
+import { ensureTempDirPath } from '../../shared/filesystemUtilities'
 import { getLogger } from '../../shared/logger/logger'
 import * as CodeWhispererConstants from '../models/constants'
 import { ToolkitError } from '../../shared/errors'
@@ -55,7 +55,7 @@ export class ZipUtil {
     protected _pickedBuildFiles: Set<string> = new Set<string>()
     protected _totalSize: number = 0
     protected _totalBuildSize: number = 0
-    protected _tmpDir: string = tempDirPath
+    protected _tmpDir: string = ensureTempDirPath()
     protected _zipDir: string = ''
     protected _totalLines: number = 0
     protected _fetchedDirs: Set<string> = new Set<string>()

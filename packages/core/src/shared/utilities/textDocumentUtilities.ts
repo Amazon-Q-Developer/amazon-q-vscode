@@ -6,7 +6,7 @@
 import * as _path from 'path'
 import * as vscode from 'vscode'
 import { disposeOnEditorClose, getTabSizeSetting } from './editorUtilities'
-import { tempDirPath } from '../filesystemUtilities'
+import { ensureTempDirPath, tempDirPath } from '../filesystemUtilities'
 import { getLogger } from '../logger/logger'
 import fs from '../fs/fs'
 import { ToolkitError } from '../errors'
@@ -139,7 +139,7 @@ export async function createTempFileForDiff(
     const id = Date.now()
     const languageId = (await vscode.workspace.openTextDocument(originalFileUri)).languageId
     const tempFile = _path.parse(originalFileUri.path)
-    const tempFilePath = _path.join(tempDirPath, `${tempFile.name}_proposed-${id}${tempFile.ext}`)
+    const tempFilePath = _path.join(ensureTempDirPath(), `${tempFile.name}_proposed-${id}${tempFile.ext}`)
     await fs.mkdir(tempDirPath)
     const tempFileUri = vscode.Uri.parse(`${scheme}:${tempFilePath}`)
     getLogger().debug('Diff: Creating temp file: %s', tempFileUri.fsPath)

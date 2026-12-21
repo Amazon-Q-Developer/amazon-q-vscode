@@ -1,0 +1,4 @@
+{
+    "type": "Bug Fix",
+    "description": "Temporary files now go in a folder for the current user only"
+}

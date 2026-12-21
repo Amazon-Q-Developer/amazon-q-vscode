@@ -65,6 +65,7 @@ export { RecommendationService } from './service/recommendationService'
 export { ImportAdderProvider } from './service/importAdderProvider'
 export { LicenseUtil } from './util/licenseUtil'
 export { SecurityIssueProvider } from './service/securityIssueProvider'
+export { SecurityIssueWebview } from './views/securityIssue/securityIssueWebview'
 export {
     listScanResults,
     mapToAggregatedList,

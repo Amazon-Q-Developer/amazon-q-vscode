@@ -50,6 +50,51 @@ export async function getPatchedCode(filePath: string, patch: string, snippetMod
     return updatedContent.split('\n').slice(startLine, endLine).join('\n')
 }
 
+/**
+ * Get the line edits that turn `original` into `updated`. Both texts must use '\n' line endings.
+ * Each edit replaces a run of whole changed lines, so unchanged lines are not touched.
+ * Positions are line and character positions in `original`.
+ *
+ * @param original The current text
+ * @param updated The text to change it into
+ * @returns Non-overlapping edits, in document order
+ */
+export function getChangedLineEdits(original: string, updated: string): { range: vscode.Range; text: string }[] {
+    const edits: { range: vscode.Range; text: string }[] = []
+    let line = 0
+    let character = 0
+    let pending: { start: vscode.Position; text: string } | undefined
+    const advance = (value: string) => {
+        const parts = value.split('\n')
+        line += parts.length - 1
+        character = parts.length > 1 ? parts[parts.length - 1].length : character + value.length
+    }
+    const flush = () => {
+        if (pending) {
+            edits.push({
+                range: new vscode.Range(pending.start, new vscode.Position(line, character)),
+                text: pending.text,
+            })
+            pending = undefined
+        }
+    }
+    for (const change of diffLines(original, updated)) {
+        if (!change.added && !change.removed) {
+            flush()
+            advance(change.value)
+            continue
+        }
+        pending ??= { start: new vscode.Position(line, character), text: '' }
+        if (change.removed) {
+            advance(change.value)
+        } else {
+            pending.text += change.value
+        }
+    }
+    flush()
+    return edits
+}
+
 function updatePatchLineNumbers(patch: string, offset: number): string {
     // Regular expression to match the @@ line with capturing groups for the numbers
     const lineNumberRegex = /@@ -(\d+),(\d+) \+(\d+),(\d+) @@/g

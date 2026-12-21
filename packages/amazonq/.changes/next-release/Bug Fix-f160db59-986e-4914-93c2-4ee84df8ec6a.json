@@ -1,0 +1,4 @@
+{
+    "type": "Bug Fix",
+    "description": "Applying a code scan fix now works correctly after the file was edited"
+}

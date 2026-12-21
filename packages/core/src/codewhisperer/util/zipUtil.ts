@@ -251,6 +251,7 @@ export class ZipUtil {
                 scope,
             })
         }
+        getLogger().verbose(`Code scan git diff: ${gitDiffContent.length} chars from ${projectPaths.length} project(s)`)
         if (gitDiffContent) {
             zip.writeString(gitDiffContent, ZipConstants.codeDiffFilePath)
         }
@@ -297,7 +298,6 @@ export class ZipUtil {
             rejectOnErrorCode: false,
             onStdout: (text) => {
                 diffContent += text
-                getLogger().verbose(removeAnsi(text))
             },
             onStderr: (text) => {
                 getLogger().error(removeAnsi(text))
@@ -334,7 +334,6 @@ export class ZipUtil {
             rejectOnErrorCode: true,
             onStdout: (text) => {
                 diffContent += text
-                getLogger().verbose(removeAnsi(text))
             },
             onStderr: (text) => {
                 getLogger().error(removeAnsi(text))

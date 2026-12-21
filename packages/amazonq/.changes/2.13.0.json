@@ -1,0 +1,18 @@
+{
+	"date": "2026-12-16",
+	"version": "2.13.0",
+	"entries": [
+		{
+			"type": "Bug Fix",
+			"description": "Chat timing and sign-in state records keep each entry separate, including entries whose names match built-in object property names"
+		},
+		{
+			"type": "Bug Fix",
+			"description": "Language server updates are downloaded with certificate verification and installed only if every file matches its checksum in the manifest"
+		},
+		{
+			"type": "Bug Fix",
+			"description": "Code Reference Log shows referenced code, file paths, license names and repository names as plain text, and links only to web pages"
+		}
+	]
+}

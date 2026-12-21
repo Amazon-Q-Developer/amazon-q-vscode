@@ -138,7 +138,7 @@ describe('CodeWhisperer security scan', async function () {
             scope,
             securityJobSetupResult.codeScanStartTime
         )
-        const securityRecommendationCollection = await listScanResults(
+        const { securityRecommendationCollection } = await listScanResults(
             client,
             scanJob.jobId,
             CodeWhispererConstants.codeScanFindingsSchema,
@@ -179,7 +179,7 @@ describe('CodeWhisperer security scan', async function () {
             scope,
             securityJobSetupResult.codeScanStartTime
         )
-        const securityRecommendationCollection = await listScanResults(
+        const { securityRecommendationCollection } = await listScanResults(
             client,
             scanJob.jobId,
             CodeWhispererConstants.codeScanFindingsSchema,

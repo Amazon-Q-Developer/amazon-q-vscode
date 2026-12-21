@@ -27,13 +27,15 @@ export function initSecurityScanRender(
     securityRecommendationList: AggregatedCodeScanIssue[],
     editor: vscode.TextEditor | undefined,
     scope: CodeAnalysisScope,
-    fromQCA: boolean = true
+    fromQCA: boolean = true,
+    ignoredFindingsCount: number = 0
 ) {
     // fromQCA parameter is used to determine if the findings are coming from QCA or from displayFindings tool.
     // if the incoming findings are from QCA review, then keep only existing findings from displayFindings
     // if the incoming findings are not from QCA review, then keep only the existing QCA findings
     securityScanRender.securityDiagnosticCollection = createSecurityDiagnosticCollection()
     securityScanRender.initialized = false
+    SecurityIssueProvider.instance.ignoredFindingsCount = ignoredFindingsCount
     if (scope === CodeAnalysisScope.FILE_ON_DEMAND && editor) {
         securityScanRender.securityDiagnosticCollection?.delete(editor.document.uri)
     } else if (scope === CodeAnalysisScope.PROJECT) {
@@ -44,6 +46,7 @@ export function initSecurityScanRender(
         updateSecurityIssuesForProviders(securityRecommendation, scope === CodeAnalysisScope.FILE_AUTO, fromQCA)
     }
     securityScanRender.initialized = true
+    SecurityIssueTreeViewProvider.instance.refresh()
 }
 
 function updateSecurityIssuesForProviders(

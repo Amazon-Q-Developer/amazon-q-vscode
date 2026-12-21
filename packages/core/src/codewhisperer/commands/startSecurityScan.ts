@@ -261,7 +261,7 @@ export async function startSecurityScan(
             })
         }
         logger.verbose(`Security scan job succeeded and start processing result.`)
-        const securityRecommendationCollection = await listScanResults(
+        const { securityRecommendationCollection, ignoredFindingsCount } = await listScanResults(
             client,
             scanJob.jobId,
             CodeWhispererConstants.codeScanFindingsSchema,
@@ -307,10 +307,19 @@ export async function startSecurityScan(
                 scope,
                 zipMetadata,
                 total,
-                scanUuid
+                scanUuid,
+                ignoredFindingsCount
             )
         } else {
-            showSecurityScanResults(securityRecommendationCollection, editor, context, scope, zipMetadata, total)
+            showSecurityScanResults(
+                securityRecommendationCollection,
+                editor,
+                context,
+                scope,
+                zipMetadata,
+                total,
+                ignoredFindingsCount
+            )
         }
         TelemetryHelper.instance.sendCodeScanSucceededEvent(
             codeScanTelemetryEntry.codewhispererLanguage,
@@ -402,9 +411,10 @@ export function showSecurityScanResults(
     context: vscode.ExtensionContext,
     scope: CodeWhispererConstants.CodeAnalysisScope,
     zipMetadata: ZipMetadata,
-    totalIssues: number
+    totalIssues: number,
+    ignoredFindingsCount: number = 0
 ) {
-    initSecurityScanRender(securityRecommendationCollection, editor, scope)
+    initSecurityScanRender(securityRecommendationCollection, editor, scope, true, ignoredFindingsCount)
 
     if (scope === CodeWhispererConstants.CodeAnalysisScope.PROJECT) {
         populateCodeScanLogStream(zipMetadata.scannedFiles)
@@ -419,7 +429,8 @@ export function showScanResultsInChat(
     scope: CodeWhispererConstants.CodeAnalysisScope,
     zipMetadata: ZipMetadata,
     totalIssues: number,
-    scanUuid: string | undefined
+    scanUuid: string | undefined,
+    ignoredFindingsCount: number = 0
 ) {
     const tabID = ChatSessionManager.Instance.getSession().tabID
     const eventData = {
@@ -430,6 +441,7 @@ export function showScanResultsInChat(
         tabID,
         scope,
         scanUuid,
+        ignoredFindingsCount,
     }
     switch (scope) {
         case CodeAnalysisScope.PROJECT:
@@ -442,14 +454,14 @@ export function showScanResultsInChat(
             break
     }
 
-    initSecurityScanRender(securityRecommendationCollection, editor, scope)
-    if (totalIssues > 0) {
+    initSecurityScanRender(securityRecommendationCollection, editor, scope, true, ignoredFindingsCount)
+    if (totalIssues > 0 || ignoredFindingsCount > 0) {
         SecurityIssueTreeViewProvider.focus()
     }
 
     populateCodeScanLogStream(zipMetadata.scannedFiles)
     if (scope === CodeAnalysisScope.PROJECT) {
-        showScanCompletedNotification(totalIssues, zipMetadata.scannedFiles)
+        showScanCompletedNotification(totalIssues, zipMetadata.scannedFiles, ignoredFindingsCount)
     }
 }
 
@@ -543,10 +555,14 @@ export async function confirmStopSecurityScan(
     }
 }
 
-function showScanCompletedNotification(total: number, scannedFiles: Set<string>) {
+function showScanCompletedNotification(total: number, scannedFiles: Set<string>, ignoredFindingsCount: number = 0) {
     const items = [CodeWhispererConstants.showScannedFilesMessage]
-    void vscode.window.showInformationMessage(`Code Review Completed`, ...items).then((value) => {
-        if (total > 0 && value === CodeWhispererConstants.showScannedFilesMessage) {
+    const message =
+        ignoredFindingsCount > 0
+            ? `Code Review Completed. ${ignoredFindingsCount} ${ignoredFindingsCount === 1 ? 'finding was' : 'findings were'} ignored because their file paths could not be safely mapped.`
+            : 'Code Review Completed'
+    void vscode.window.showInformationMessage(message, ...items).then((value) => {
+        if ((total > 0 || ignoredFindingsCount > 0) && value === CodeWhispererConstants.showScannedFilesMessage) {
             SecurityIssueTreeViewProvider.focus()
         }
     })

@@ -1,4 +1,0 @@
-{
-    "type": "Bug Fix",
-    "description": "Chat timing and sign-in state records keep each entry separate, including entries whose names match built-in object property names"
-}

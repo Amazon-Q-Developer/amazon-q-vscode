@@ -1,0 +1,4 @@
+{
+	"type": "Bug Fix",
+	"description": "After a background sign-in token refresh fails, Amazon Q waits longer between retries, up to 5 minutes, instead of retrying every 10 seconds"
+}

@@ -437,6 +437,7 @@ async function onLanguageServerReady(
         AuthUtil.instance.auth.onDidChangeActiveConnection(async () => {
             await auth.refreshConnection()
         }),
+        auth.resetTokenRefreshBackoffOnAuthChange(),
         AuthUtil.instance.auth.onDidDeleteConnection(async () => {
             void client.sendNotification(notificationTypes.deleteBearerToken.method)
         }),
@@ -489,7 +490,7 @@ async function onLanguageServerReady(
                 },
             } as DidChangeWorkspaceFoldersParams)
         }),
-        { dispose: () => clearInterval(refreshInterval) },
+        { dispose: () => globals.clock.clearInterval(refreshInterval) },
         // Set this inside onReady so that it only triggers on subsequent language server starts (not the first)
         onServerRestartHandler(client, auth)
     )

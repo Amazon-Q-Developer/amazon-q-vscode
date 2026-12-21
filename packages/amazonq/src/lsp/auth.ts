@@ -14,14 +14,23 @@ import {
 } from '@aws/language-server-runtimes/protocol'
 import * as jose from 'jose'
 import * as crypto from 'crypto'
+import * as vscode from 'vscode'
 import { BaseLanguageClient } from 'vscode-languageclient'
 import { AuthUtil } from 'aws-core-vscode/codewhisperer'
 import { Writable } from 'stream'
 import { onceChanged, onceChangedWithComparator } from 'aws-core-vscode/utils'
-import { getLogger, oneMinute, isSageMaker } from 'aws-core-vscode/shared'
+import { getLogger, globals, oneMinute, isSageMaker } from 'aws-core-vscode/shared'
 import { isSsoConnection, isIamConnection, areCredentialsEqual } from 'aws-core-vscode/auth'
 
 export const encryptionKey = crypto.randomBytes(32)
+
+/** Longest wait between background token refresh attempts after repeated failures. */
+const maxTokenRefreshBackoff = 5 * oneMinute
+
+/** Whether `now` is before `until`. A wait longer than the maximum backoff means the system clock moved back. */
+function isWaiting(until: number, now: number): boolean {
+    return until > now && until - now <= maxTokenRefreshBackoff
+}
 
 /**
  * Sends a json payload to the language server, who is waiting to know what the encryption key is.
@@ -69,15 +78,26 @@ export const notificationTypes = {
  */
 export class AmazonQLspAuth {
     #logErrorIfChanged = onceChanged((s) => getLogger('amazonqLsp').error(s))
+    /** Current wait after consecutive background refresh failures, 0 while refreshes succeed. */
+    #tokenRefreshBackoff = 0
+    #nextTokenRefreshTime = 0
+    /** Counts resets, so that an attempt that fails after a reset does not restore the wait. */
+    #tokenRefreshResets = 0
+    /** Until this time, the running background attempt blocks the next one. 0 while none runs. */
+    #tokenRefreshTimeout = 0
+
     constructor(
         private readonly client: BaseLanguageClient,
         private readonly authUtil: AuthUtil = AuthUtil.instance
     ) {}
 
     /**
-     * @param force bypass memoization, and forcefully update the bearer token
+     * @param force bypass memoization, forcefully update the bearer token, and end any background refresh backoff
      */
     async refreshConnection(force: boolean = false) {
+        if (force) {
+            this.resetTokenRefreshBackoff()
+        }
         const activeConnection = this.authUtil.conn
         if (this.authUtil.isConnectionValid()) {
             if (isSsoConnection(activeConnection)) {
@@ -131,11 +151,73 @@ export class AmazonQLspAuth {
         getLogger().info(`[SageMaker Debug] IAM credentials update request sent successfully`)
     }
 
+    /**
+     * Returns the background token refresh to the `pollingTime` cadence, e.g. after the user signs in.
+     */
+    public resetTokenRefreshBackoff() {
+        this.#tokenRefreshBackoff = 0
+        this.#nextTokenRefreshTime = 0
+        this.#tokenRefreshResets++
+    }
+
+    /**
+     * Ends the background refresh backoff when the active connection changes, or when a JSON file in the SSO cache
+     * folder is created or changed (e.g. a token saved by a login, another caller or another window), so that the next
+     * tick uses the new connection or token.
+     */
+    public resetTokenRefreshBackoffOnAuthChange(): vscode.Disposable {
+        const reset = () => this.resetTokenRefreshBackoff()
+        return vscode.Disposable.from(
+            this.authUtil.auth.onDidChangeActiveConnection(reset),
+            // Amazon Q can switch to a stored connection without a core active connection change.
+            this.authUtil.secondaryAuth.onDidChangeActiveConnection(reset),
+            this.authUtil.auth.cacheWatcher.onDidCreate(reset),
+            this.authUtil.auth.cacheWatcher.onDidChange(reset)
+        )
+    }
+
+    /**
+     * Refreshes the connection every `pollingTime` ms. A failed attempt may have made a token refresh network call,
+     * so after consecutive failures the next attempt waits 2 * `pollingTime`, doubling up to 5 minutes.
+     */
     public startTokenRefreshInterval(pollingTime: number = oneMinute / 2) {
-        const interval = setInterval(async () => {
-            await this.refreshConnection().catch((e) => this.logRefreshError(e))
+        const interval = globals.clock.setInterval(async () => {
+            const now = globals.clock.Date.now()
+            // Let an attempt that outlasts the interval settle, so one failure counts once, for up to 5 minutes.
+            if (isWaiting(this.#tokenRefreshTimeout, now) || isWaiting(this.#nextTokenRefreshTime, now)) {
+                return
+            }
+            const timeout = now + maxTokenRefreshBackoff
+            this.#tokenRefreshTimeout = timeout
+            const resets = this.#tokenRefreshResets
+            try {
+                await this.refreshConnection()
+                if (this.#tokenRefreshBackoff !== 0) {
+                    this.#logBackoff('succeeded', pollingTime)
+                }
+                this.resetTokenRefreshBackoff()
+            } catch (e) {
+                // After a reset during the attempt, e.g. for a token saved meanwhile, the next tick tries again.
+                if (resets === this.#tokenRefreshResets) {
+                    const backoff = Math.min(2 * (this.#tokenRefreshBackoff || pollingTime), maxTokenRefreshBackoff)
+                    if (backoff !== this.#tokenRefreshBackoff) {
+                        this.#logBackoff('failed', backoff)
+                    }
+                    this.#tokenRefreshBackoff = backoff
+                    this.#nextTokenRefreshTime = globals.clock.Date.now() + backoff
+                }
+                await this.logRefreshError(e)
+            } finally {
+                if (this.#tokenRefreshTimeout === timeout) {
+                    this.#tokenRefreshTimeout = 0
+                }
+            }
         }, pollingTime)
         return interval
+    }
+
+    #logBackoff(result: 'failed' | 'succeeded', nextAttempt: number) {
+        getLogger('amazonqLsp').info(`Background token refresh ${result}, next attempt in ${nextAttempt / 1000}s`)
     }
 
     private async createUpdateBearerCredentialsRequest(token: string): Promise<UpdateCredentialsParams> {

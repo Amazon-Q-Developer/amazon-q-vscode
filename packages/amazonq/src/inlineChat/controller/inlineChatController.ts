@@ -304,7 +304,7 @@ export class InlineChatController {
         }
 
         await this.updateTaskAndLenses(this.task, TaskState.InProgress)
-        getLogger().info(`inline chat query:\n${query}`)
+        getLogger().info('inline chat: query length=%d', query.length)
         const uuid = randomUUID()
         const message: PromptMessage = {
             message: query,
@@ -343,7 +343,7 @@ export class InlineChatController {
         }
 
         await this.updateTaskAndLenses(this.task, TaskState.InProgress)
-        getLogger().info(`inline chat query:\n${query}`)
+        getLogger().info('inline chat: query length=%d', query.length)
         const uuid = randomUUID()
         const message: PromptMessage = {
             message: query,
@@ -425,7 +425,11 @@ export class InlineChatController {
                 this.task.responseStartLatency = responseStartLatency
                 this.task.responseEndLatency = performance.now() - requestStart
             }
-            getLogger().info(`qSuggestedCodeResponse:\n${qSuggestedCodeResponse}`)
+            getLogger().info(
+                'inline chat: response requestId=%s length=%d',
+                this.task?.requestId,
+                qSuggestedCodeResponse.length
+            )
             const transformedResponse = responseTransformer(qSuggestedCodeResponse, this.task, true)
             if (transformedResponse) {
                 const textDiff = computeDiff(transformedResponse, this.task, false)

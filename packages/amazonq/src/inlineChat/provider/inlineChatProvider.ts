@@ -70,13 +70,20 @@ export class InlineChatProvider {
 
     public async processPromptMessageLSP(message: PromptMessage): Promise<InlineChatResult> {
         // TODO: handle partial responses.
-        getLogger().info('Making inline chat request with message %O', message)
+        // Log metadata only: the prompt and the response body are user content.
+        getLogger().info(
+            'inline chat: sending request messageId=%s promptLength=%d',
+            message.messageId,
+            message.message?.length ?? 0
+        )
         const params = this.getCurrentEditorParams(message.message ?? '')
 
         const inlineChatRequest = await encryptRequest<InlineChatParams>(params, this.encryptionKey)
         const response = await this.client.sendRequest(inlineChatRequestType.method, inlineChatRequest)
         const inlineChatResponse = await decryptResponse<InlineChatResult>(response, this.encryptionKey)
-        this.client.info(`Logging response for inline chat ${JSON.stringify(inlineChatResponse)}`)
+        this.client.info(
+            `inline chat: response requestId=${inlineChatResponse?.requestId} bodyLength=${inlineChatResponse?.body?.length ?? 0}`
+        )
 
         return inlineChatResponse
     }
@@ -176,9 +183,15 @@ export class InlineChatProvider {
 
         const request = triggerPayloadToChatRequest(triggerPayload)
         const session = this.sessionStorage.getSession(tabID)
+        // Do not log `request`: it holds the prompt and the file text.
         getLogger().debug(
-            `request from tab: ${tabID} conversationID: ${session.sessionIdentifier} request: %O`,
-            request
+            'request from tab: %s conversationID: %s fileLanguage=%s customizationArn=%s promptLength=%d fileTextLength=%d',
+            tabID,
+            session.sessionIdentifier,
+            triggerPayload.fileLanguage,
+            request.conversationState.customizationArn,
+            triggerPayload.message?.length ?? 0,
+            triggerPayload.fileText?.length ?? 0
         )
 
         let response: GenerateAssistantResponseCommandOutput | undefined = undefined

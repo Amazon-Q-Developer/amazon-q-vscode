@@ -1,0 +1,4 @@
+{
+    "type": "Bug Fix",
+    "description": "Inline chat logs no longer include prompt or response text"
+}

@@ -13,12 +13,194 @@ import globals from '../shared/extensionGlobals'
 import fs from '../shared/fs/fs'
 import { ToolkitError } from './errors'
 import * as nodeFs from 'fs/promises'
-// Stillk following the old repo as folder name for backward compatibility
-export const tempDirPath = path.join(
-    // https://github.com/aws/aws-toolkit-vscode/issues/240
-    os.type() === 'Darwin' ? '/tmp' : os.tmpdir(),
-    'aws-toolkit-vscode'
-)
+// eslint-disable-next-line no-restricted-imports
+import {
+    closeSync,
+    constants,
+    fchmodSync,
+    fstatSync,
+    lstatSync,
+    mkdirSync,
+    mkdtempSync,
+    openSync,
+    readdirSync,
+} from 'fs'
+
+// Still following the old repo as folder name for backward compatibility
+const tempDirName = 'aws-toolkit-vscode'
+
+/**
+ * Root folder for temporary files. Use {@link ensureTempDirPath} to get it before creating anything in it.
+ */
+export let tempDirPath = defaultTempDirPath()
+
+/** A folder as `lstat` saw it right after {@link ensureTempDirPath} created it. */
+type CreatedFolder = { prefix: string; path: string; dev: number; ino: number; uid: number; mode: number }
+let newTempDir: CreatedFolder | undefined
+
+function defaultTempDirPath(): string {
+    const uid = process.platform === 'win32' ? undefined : process.geteuid?.()
+    return path.join(os.tmpdir(), uid === undefined ? tempDirName : `${tempDirName}-${uid}`)
+}
+
+/**
+ * Returns the root folder for temporary files, creating it when needed.
+ *
+ * Windows: `%TEMP%\aws-toolkit-vscode`, which is per-user. It is neither created nor checked.
+ * Other platforms: `<os.tmpdir()>/aws-toolkit-vscode-<euid>`, created with mode 0o700 and checked on every call.
+ * Read and search access of group and others is removed from an existing folder. A symbolic link, a non-folder,
+ * a folder with a different owner and a folder that group or others can write are not used: the call then logs a
+ * warning and returns another folder (`aws-toolkit-vscode-<euid>-XXXXXX`): one an earlier session made that passes
+ * the same checks, or else a new one from `mkdtemp`. Later calls reuse it while it is unchanged.
+ *
+ * @throws the `mkdtemp` error, with the reason for the other folder added to its message, when no folder can be created.
+ */
+export function ensureTempDirPath(): string {
+    // No Node.js file system (web mode).
+    if (process.platform === 'win32' || typeof openSync !== 'function') {
+        tempDirPath = defaultTempDirPath()
+        return tempDirPath
+    }
+
+    // The effective uid owns the folders this process creates.
+    const uid = process.geteuid?.()
+    const flags = folderOpenFlags()
+    let problem: string
+    if (uid === undefined) {
+        problem = 'the user id is unknown'
+    } else if (flags === undefined) {
+        problem = 'the platform lacks the O_DIRECTORY or O_NOFOLLOW open flag'
+    } else {
+        const dir = defaultTempDirPath()
+        const dirProblem = makeOwnerOnlyFolder(dir, flags, uid)
+        if (dirProblem === undefined) {
+            tempDirPath = dir
+            return dir
+        }
+        problem = `${dir} cannot be used (${dirProblem})`
+    }
+
+    // A new folder that is gone or changed is never used again or recreated by name.
+    const prefix = `${defaultTempDirPath()}-`
+    if (newTempDir === undefined || newTempDir.prefix !== prefix || !isUnchanged(newTempDir)) {
+        newTempDir = undefined
+        getLogger().warn('Using another temporary folder because %s', problem)
+        try {
+            const earlier = uid !== undefined && flags !== undefined ? findEarlierFolder(prefix, flags, uid) : undefined
+            const dir = earlier ?? mkdtempSync(prefix)
+            const stats = lstatSync(dir)
+            newTempDir = { prefix, path: dir, dev: stats.dev, ino: stats.ino, uid: stats.uid, mode: stats.mode }
+        } catch (error) {
+            if (error instanceof Error) {
+                error.message = `${problem}; ${error.message}`
+            }
+            throw error
+        }
+    }
+    tempDirPath = newTempDir.path
+    return tempDirPath
+}
+
+// Flags that make the open fail on a symbolic link or a non-folder, so the checks see the folder itself at the time
+// of the call. Undefined where the platform lacks either flag, since the open would then follow a link.
+function folderOpenFlags(): number | undefined {
+    const { O_RDONLY: readOnly, O_DIRECTORY: directory, O_NOFOLLOW: noFollow } = constants
+    return directory && noFollow ? readOnly | directory | noFollow : undefined
+}
+
+// Returns a folder that an earlier session made with `mkdtemp(prefix)` and that passes the same checks as the default
+// folder, so each session does not leave another folder behind. Nothing is created or removed here.
+function findEarlierFolder(prefix: string, flags: number, uid: number): string | undefined {
+    const parent = path.dirname(prefix)
+    const start = path.basename(prefix)
+    let names: string[]
+    try {
+        names = readdirSync(parent)
+    } catch {
+        return undefined
+    }
+    const earlier = names.filter((n) => n.startsWith(start) && /^[A-Za-z0-9]{6}$/.test(n.slice(start.length))).sort()
+    return earlier
+        .map((n) => path.join(parent, n))
+        .find((dir) => makeOwnerOnlyFolder(dir, flags, uid, false) === undefined)
+}
+
+// Creates `dir` with mode 0o700 if it is missing (when `create` is true), and removes read and search access of group
+// and others from an existing one. Returns why `dir` cannot be used, or undefined once it is a folder owned by `uid`
+// that only its owner can access.
+function makeOwnerOnlyFolder(dir: string, flags: number, uid: number, create = true): string | undefined {
+    let fd: number
+    try {
+        fd = openSync(dir, flags)
+    } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || !create) {
+            return describeEntry(dir, error)
+        }
+        try {
+            mkdirSync(dir, { recursive: true, mode: 0o700 })
+            // The name may have been created by someone else since the failed open, so check what is there now.
+            fd = openSync(dir, flags)
+        } catch (error) {
+            return describeEntry(dir, error)
+        }
+    }
+    try {
+        const stats = fstatSync(fd)
+        if (stats.uid !== uid) {
+            return `owned by uid ${stats.uid}`
+        }
+        // Entries others added while they could write here would stay, so such a folder is not used.
+        if ((stats.mode & 0o022) !== 0) {
+            return `writable by group or others, mode ${(stats.mode & 0o777).toString(8)}`
+        }
+        if ((stats.mode & 0o055) !== 0) {
+            fchmodSync(fd, 0o700)
+            getLogger().warn('Removed group and other access from temporary folder %s', dir)
+        }
+        return undefined
+    } catch (error) {
+        return describeError(error)
+    } finally {
+        closeSync(fd)
+    }
+}
+
+// Names what is in place of a folder that cannot be opened: the open reports a symbolic link as ELOOP or ENOTDIR.
+function describeEntry(dir: string, error: unknown): string {
+    try {
+        const stats = lstatSync(dir)
+        if (stats.isSymbolicLink()) {
+            return 'a symbolic link'
+        }
+        if (!stats.isDirectory()) {
+            return 'not a folder'
+        }
+    } catch {
+        // Report the open error instead.
+    }
+    return describeError(error)
+}
+
+function describeError(error: unknown): string {
+    return (error as NodeJS.ErrnoException)?.code ?? String(error)
+}
+
+// True while `created` still looks as it did when it was created: a folder, not a symbolic link, with the same
+// inode, owner and mode.
+function isUnchanged(created: CreatedFolder): boolean {
+    try {
+        const stats = lstatSync(created.path)
+        return (
+            stats.isDirectory() &&
+            stats.dev === created.dev &&
+            stats.ino === created.ino &&
+            stats.uid === created.uid &&
+            stats.mode === created.mode
+        )
+    } catch {
+        return false
+    }
+}
 
 export async function getDirSize(dirPath: string, startTime: number, duration: number): Promise<number> {
     if (performance.now() - startTime > duration) {
@@ -107,7 +289,7 @@ export const makeTemporaryToolkitFolder = async (...relativePathParts: string[])
     relativePathParts[relativePathParts.length - 1] =
         relativePathParts[relativePathParts.length - 1] + crypto.randomBytes(4).toString('hex')
 
-    const tmpPath = path.join(tempDirPath, ...relativePathParts)
+    const tmpPath = path.join(ensureTempDirPath(), ...relativePathParts)
     await fs.mkdir(tmpPath)
     return tmpPath
 }
@@ -261,7 +443,7 @@ const FileSystemStabilityException = ToolkitError.named(FileSystemStabilityExcep
  *
  * @throws a {@link FileSystemStabilityException} which wraps the underlying failed fs operation error.
  */
-export async function throwOnUnstableFileSystem(tmpRoot: string = tempDirPath) {
+export async function throwOnUnstableFileSystem(tmpRoot: string = ensureTempDirPath()) {
     const tmpFolder = path.join(tmpRoot, `validateStableFS-${crypto.randomBytes(4).toString('hex')}`)
     const tmpFile = path.join(tmpFolder, 'file.txt')
 

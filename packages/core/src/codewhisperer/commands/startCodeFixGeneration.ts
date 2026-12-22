@@ -17,7 +17,7 @@ import { CreateCodeFixError } from '../models/errors'
 import AdmZip from 'adm-zip'
 import path from 'path'
 import { TelemetryHelper } from '../util/telemetryHelper'
-import { tempDirPath } from '../../shared/filesystemUtilities'
+import { ensureTempDirPath } from '../../shared/filesystemUtilities'
 import { CodeWhispererSettings } from '../util/codewhispererSettings'
 import { AuthUtil } from '../util/authUtil'
 import { saveDocumentIfDirty } from '../../shared/utilities/textDocumentUtilities'
@@ -51,7 +51,7 @@ export async function startCodeFixGeneration(
         const admZip = new AdmZip()
         admZip.addLocalFile(filePath)
 
-        const zipFilePath = path.join(tempDirPath, 'codefix.zip')
+        const zipFilePath = path.join(ensureTempDirPath(), 'codefix.zip')
         admZip.writeZip(zipFilePath)
 
         /**

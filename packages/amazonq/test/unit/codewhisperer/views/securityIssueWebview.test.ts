@@ -52,6 +52,37 @@ describe('SecurityIssueWebview', function () {
         assert.strictEqual(document.getText(), text)
     }
 
+    /** Waits until `doc` differs from `before` and returns its text. */
+    async function textOf(doc: vscode.TextDocument, before: string) {
+        await waitUntil(async () => doc.getText() !== before, { timeout: 5000, interval: 20 })
+        return doc.getText()
+    }
+
+    /**
+     * Inserts a line at the top of the file and runs the same update the extension runs after an edit:
+     * the provider shifts the stored finding, then the panel gets the shifted copy.
+     */
+    async function insertAtTopAndSync() {
+        const changed = new Promise<vscode.TextDocumentChangeEvent>((resolve) => {
+            const listener = vscode.workspace.onDidChangeTextDocument((e) => {
+                if (e.document.uri.fsPath === document.uri.fsPath) {
+                    listener.dispose()
+                    resolve(e)
+                }
+            })
+        })
+        const edit = new vscode.WorkspaceEdit()
+        edit.insert(document.uri, new vscode.Position(0, 0), 'd\n')
+        assert.ok(await vscode.workspace.applyEdit(edit))
+        SecurityIssueProvider.instance.handleDocumentChange(await changed)
+        const shifted = SecurityIssueProvider.instance.issues
+            .flatMap(({ issues }) => issues)
+            .find((issue) => issue.findingId === 'finding-1')
+        assert.ok(shifted)
+        assert.ok(shifted.suggestedFixes[0].code?.startsWith('@@ -3,1 +3,1 @@'))
+        webview.setIssue(shifted)
+    }
+
     async function appendLine() {
         const edit = new vscode.WorkspaceEdit()
         edit.insert(document.uri, new vscode.Position(3, 0), 'd\n')
@@ -64,6 +95,8 @@ describe('SecurityIssueWebview', function () {
         const folder = await TestFolder.create()
         filePath = await folder.write(`panel-${randomUUID()}.py`, content)
         document = await vscode.workspace.openTextDocument(filePath)
+        // Use the editor's spelling of the path, as the extension's edit handling does.
+        filePath = document.fileName
         previewDiffStub = sandbox.stub(diffUtils, 'previewDiff').resolves()
 
         // The panel keeps the issue it was opened with; the provider has the latest copy.
@@ -131,6 +164,63 @@ describe('SecurityIssueWebview', function () {
 
         await webview.applyFix()
         assert.strictEqual(await textAfterApply(content + 'd\n'), withStoredFix + 'd\n')
+    })
+
+    it('shows the diff again when the finding was updated after an edit to the file', async function () {
+        await webview.openDiff()
+        await insertAtTopAndSync()
+        await webview.applyFix()
+
+        await assertNoChange('d\n' + content)
+        assert.ok(previewDiffStub.calledTwice)
+        assert.ok(
+            getTestWindow().shownMessages.some((message) =>
+                message.message.startsWith('The file changed after the diff was opened.')
+            )
+        )
+
+        await webview.applyFix()
+        assert.strictEqual(await textOf(document, 'd\n' + content), 'd\n' + withStoredFix)
+    })
+
+    it('does not keep the Open Diff check for a different finding', async function () {
+        SecurityIssueProvider.instance.issues = [
+            {
+                filePath,
+                issues: [
+                    issueWith(storedCode),
+                    createCodeScanIssue({
+                        findingId: 'finding-2',
+                        startLine: 1,
+                        endLine: 2,
+                        suggestedFixes: [{ description: 'fix', code: '@@ -2,1 +2,1 @@\n-b\n+OTHER' }],
+                    }),
+                ],
+            },
+        ]
+        await webview.openDiff()
+        await appendLine()
+        webview.setIssue(SecurityIssueProvider.instance.issues[0].issues[1])
+        await webview.applyFix()
+
+        assert.strictEqual(await textOf(document, content + 'd\n'), 'a\nOTHER\nc\nd\n')
+        assert.ok(previewDiffStub.calledOnce)
+    })
+
+    it('does not keep the Open Diff check for a different file', async function () {
+        const folder = await TestFolder.create()
+        const otherPath = await folder.write(`panel-${randomUUID()}.py`, content)
+        const otherDocument = await vscode.workspace.openTextDocument(otherPath)
+        storeIssues({ filePath, codes: [storedCode] }, { filePath: otherPath, codes: [storedCode] })
+        await appendLine()
+        await webview.openDiff()
+        webview.setIssue(issueWith(panelCode))
+        webview.setFilePath(otherPath)
+        await webview.applyFix()
+
+        assert.strictEqual(await textOf(otherDocument, content), withStoredFix)
+        assert.strictEqual(document.getText(), content + 'd\n')
+        assert.ok(previewDiffStub.calledOnce)
     })
 
     it('applies without a diff check when the diff was never opened', async function () {

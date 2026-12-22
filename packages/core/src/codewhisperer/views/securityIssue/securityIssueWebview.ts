@@ -45,12 +45,18 @@ export class SecurityIssueWebview extends VueWebview {
     }
 
     public setIssue(issue: CodeScanIssue) {
+        // Keep the Open Diff version when the same finding is updated (for example after edits to the file).
+        if (issue.findingId !== this.issue?.findingId) {
+            this.previewedVersion = undefined
+        }
         this.issue = issue
-        this.previewedVersion = undefined
         this.onChangeIssue.fire(issue)
     }
 
     public setFilePath(filePath: string) {
+        if (filePath !== this.filePath) {
+            this.previewedVersion = undefined
+        }
         this.filePath = filePath
         this.onChangeFilePath.fire(filePath)
     }

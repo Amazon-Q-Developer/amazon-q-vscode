@@ -69,7 +69,10 @@ function updateSecurityIssuesForProviders(
     SecurityIssueTreeViewProvider.instance.refresh()
 }
 
-export function updateSecurityDiagnosticCollection(securityRecommendation: AggregatedCodeScanIssue) {
+export function updateSecurityDiagnosticCollection(
+    securityRecommendation: AggregatedCodeScanIssue,
+    preserveRescanDiagnostics: boolean = false
+) {
     const filePath = securityRecommendation.filePath
     const uri = vscode.Uri.file(filePath)
     const securityDiagnosticCollection = createSecurityDiagnosticCollection()
@@ -81,10 +84,17 @@ export function updateSecurityDiagnosticCollection(securityRecommendation: Aggre
         }
         diagnosticUrisByPath.set(getFilePathKey(alias), uri)
     }
+    const rescanDiagnostics = preserveRescanDiagnostics
+        ? (securityDiagnosticCollection.get(uri) ?? []).filter(
+              (diagnostic) =>
+                  diagnostic.severity === vscode.DiagnosticSeverity.Information &&
+                  diagnostic.message.startsWith('Re-scan to validate the fix: ')
+          )
+        : []
     const securityDiagnostics = securityRecommendation.issues
         .filter((securityIssue) => securityIssue.visible)
         .map(createSecurityDiagnostic)
-    securityDiagnosticCollection.set(uri, securityDiagnostics)
+    securityDiagnosticCollection.set(uri, [...rescanDiagnostics, ...securityDiagnostics])
 }
 
 export function createSecurityDiagnostic(securityIssue: CodeScanIssue) {

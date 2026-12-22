@@ -14,6 +14,7 @@ import {
     SecurityDiagnostic,
     createSecurityDiagnostic,
     codewhispererDiagnosticSourceLabel,
+    updateSecurityDiagnosticCollection,
 } from 'aws-core-vscode/codewhisperer'
 import { createCodeScanIssue, createMockDocument, createTextDocumentChangeEvent } from 'aws-core-vscode/test'
 
@@ -96,5 +97,27 @@ describe('diagnosticsProvider', function () {
         assert.strictEqual(securityDiagnostic.severity, vscode.DiagnosticSeverity.Warning)
         assert.strictEqual(securityDiagnostic.source, codewhispererDiagnosticSourceLabel)
         assert.strictEqual(securityDiagnostic.code, codeScanIssue.ruleId)
+    })
+
+    it('preserves re-scan diagnostics while refreshing visibility after a document edit', function () {
+        const diagnostic = createSecurityDiagnostic(createCodeScanIssue({ findingId: 'edited-finding' }))
+        diagnostic.severity = vscode.DiagnosticSeverity.Information
+        diagnostic.message = `Re-scan to validate the fix: ${diagnostic.message}`
+        mockCollection.set(mockDocument.uri, [diagnostic])
+
+        updateSecurityDiagnosticCollection({ filePath: mockDocument.uri.fsPath, issues: [] }, true)
+
+        assert.deepStrictEqual(mockCollection.get(mockDocument.uri), [diagnostic])
+    })
+
+    it('clears old re-scan diagnostics when rendering new scan results', function () {
+        const diagnostic = createSecurityDiagnostic(createCodeScanIssue({ findingId: 'edited-finding' }))
+        diagnostic.severity = vscode.DiagnosticSeverity.Information
+        diagnostic.message = `Re-scan to validate the fix: ${diagnostic.message}`
+        mockCollection.set(mockDocument.uri, [diagnostic])
+
+        updateSecurityDiagnosticCollection({ filePath: mockDocument.uri.fsPath, issues: [] })
+
+        assert.deepStrictEqual(mockCollection.get(mockDocument.uri), [])
     })
 })

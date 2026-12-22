@@ -482,7 +482,7 @@ function toggleIssuesVisibility(visibleCondition: (issue: CodeScanIssue, filePat
         issues: group.issues.map((issue) => ({ ...issue, visible: visibleCondition(issue, group.filePath) })),
     }))
     for (const issue of updatedIssues) {
-        updateSecurityDiagnosticCollection(issue)
+        updateSecurityDiagnosticCollection(issue, true)
     }
     SecurityIssueProvider.instance.issues = updatedIssues
     SecurityIssueTreeViewProvider.instance.refresh()

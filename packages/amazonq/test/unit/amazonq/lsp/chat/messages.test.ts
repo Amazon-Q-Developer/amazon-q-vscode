@@ -297,6 +297,7 @@ describe('registerMessageListeners', () => {
         let workspacePath: string
         let symlinkPath: string
         let focusStub: sinon.SinonStub
+        let showWarningMessageStub: sinon.SinonStub
 
         beforeEach(async () => {
             outsideFolder = await TestFolder.create()
@@ -307,6 +308,7 @@ describe('registerMessageListeners', () => {
             SecurityIssueProvider.instance.ignoredFindingsCount = 0
             securityScanRender.securityDiagnosticCollection?.clear()
             focusStub = sandbox.stub(SecurityIssueTreeViewProvider, 'focus')
+            showWarningMessageStub = sandbox.stub(vscode.window, 'showWarningMessage')
         })
 
         afterEach(() => {
@@ -356,13 +358,14 @@ describe('registerMessageListeners', () => {
                 const issue = {
                     ...createCodeScanIssue({ startLine: 0, endLine: 1 }),
                     filePath,
-                    findingContext: { filePath, startLine: 0, endLine: 1 },
+                    findingContext: 'CodeDiff',
                 }
 
                 await handleSecurityFindings(createFindingsMessage(filePath, suffix, issue), languageClient)
 
                 assert.strictEqual(SecurityIssueProvider.instance.issues.length, 1)
                 assert.strictEqual(SecurityIssueProvider.instance.issues[0].issues.length, 1)
+                assert.strictEqual(SecurityIssueProvider.instance.issues[0].issues[0].findingContext, 'CodeDiff')
                 sinon.assert.notCalled(infoStub)
             })
         }
@@ -414,17 +417,34 @@ describe('registerMessageListeners', () => {
             sinon.assert.calledOnce(focusStub)
         })
 
-        it('accepts optional fields and ignores unused nested finding properties', async () => {
+        it('accepts null optional objects and preserves validated fix references', async () => {
             const filePath = path.join(workspacePath, 'python3.7-plain-sam-app', 'hello_world', 'app.py')
+            const nullValue = JSON.parse('null') as unknown
             const issue = {
                 startLine: 0,
                 endLine: 1,
                 title: 'Minimal finding',
                 findingId: 'minimal-finding',
                 severity: 'High',
-                description: { text: 'Description', extra: 'ignored' },
-                recommendation: { extra: 'ignored' },
-                suggestedFixes: [{ code: 'patch', extra: 'ignored' }],
+                description: nullValue,
+                recommendation: nullValue,
+                relatedVulnerabilities: nullValue,
+                autoDetected: nullValue,
+                suggestedFixes: [
+                    {
+                        code: 'patch',
+                        references: [
+                            {
+                                licenseName: 'MIT',
+                                repository: 'example/repository',
+                                url: 'https://example.invalid/reference',
+                                recommendationContentSpan: { start: 0, end: 5 },
+                                extra: 'ignored',
+                            },
+                        ],
+                        extra: 'ignored',
+                    },
+                ],
                 unexpectedTarget: '/tmp/other.py',
             }
 
@@ -435,17 +455,28 @@ describe('registerMessageListeners', () => {
 
             assert.strictEqual(SecurityIssueProvider.instance.issues.length, 1)
             assert.deepStrictEqual(SecurityIssueProvider.instance.issues[0].issues[0].description, {
-                text: 'Description',
+                text: '',
                 markdown: '',
             })
             assert.deepStrictEqual(SecurityIssueProvider.instance.issues[0].issues[0].suggestedFixes, [
-                { description: '', code: 'patch' },
+                {
+                    description: '',
+                    code: 'patch',
+                    references: [
+                        {
+                            licenseName: 'MIT',
+                            repository: 'example/repository',
+                            url: 'https://example.invalid/reference',
+                            recommendationContentSpan: { start: 0, end: 5 },
+                        },
+                    ],
+                },
             ])
             sinon.assert.notCalled(infoStub)
             sinon.assert.calledOnce(focusStub)
         })
 
-        it('keeps valid findings when another finding has an invalid line range', async () => {
+        it('accepts a zero-length finding at the end of the document', async () => {
             const filePath = path.join(workspacePath, 'python3.7-plain-sam-app', 'hello_world', 'app.py')
             const document = await vscode.workspace.openTextDocument(filePath)
             const message = {
@@ -458,7 +489,7 @@ describe('registerMessageListeners', () => {
                                 issues: [
                                     createCodeScanIssue({ findingId: 'valid', startLine: 0, endLine: 1 }),
                                     createCodeScanIssue({
-                                        findingId: 'invalid',
+                                        findingId: 'end-of-document',
                                         startLine: document.lineCount,
                                         endLine: document.lineCount,
                                     }),
@@ -473,9 +504,43 @@ describe('registerMessageListeners', () => {
 
             assert.deepStrictEqual(
                 SecurityIssueProvider.instance.issues[0].issues.map((issue) => issue.findingId),
-                ['valid']
+                ['valid', 'end-of-document']
             )
             assert.strictEqual(SecurityIssueProvider.instance.ignoredFindingsCount, 0)
+            sinon.assert.calledOnce(focusStub)
+        })
+
+        it('keeps valid findings when another finding is past the end of the document', async () => {
+            const filePath = path.join(workspacePath, 'python3.7-plain-sam-app', 'hello_world', 'app.py')
+            const document = await vscode.workspace.openTextDocument(filePath)
+            const message = {
+                additionalMessages: [
+                    {
+                        messageId: `test${CodeWhispererConstants.displayFindingsSuffix}`,
+                        body: JSON.stringify([
+                            {
+                                filePath,
+                                issues: [
+                                    createCodeScanIssue({ findingId: 'valid', startLine: 0, endLine: 1 }),
+                                    createCodeScanIssue({
+                                        findingId: 'past-end',
+                                        startLine: document.lineCount + 1,
+                                        endLine: document.lineCount + 1,
+                                    }),
+                                ],
+                            },
+                        ]),
+                    },
+                ],
+            }
+
+            await handleSecurityFindings(message, languageClient)
+
+            assert.deepStrictEqual(
+                SecurityIssueProvider.instance.issues[0].issues.map((issue) => issue.findingId),
+                ['valid']
+            )
+            sinon.assert.calledOnce(warnStub)
             sinon.assert.calledOnce(focusStub)
         })
 
@@ -563,6 +628,10 @@ describe('registerMessageListeners', () => {
             assert.deepStrictEqual(SecurityIssueProvider.instance.issues, [])
             assert.strictEqual(SecurityIssueProvider.instance.ignoredFindingsCount, 1)
             sinon.assert.calledOnce(warnStub)
+            sinon.assert.calledOnceWithExactly(
+                showWarningMessageStub,
+                '1 Amazon Q security finding was ignored because the target file is outside the open workspace.'
+            )
             sinon.assert.calledOnce(focusStub)
         })
 

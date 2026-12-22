@@ -451,6 +451,7 @@ export interface CodeScanIssue {
     language: string
     fixJobId?: string
     autoDetected?: boolean
+    findingContext?: string
     codeAnalysisScope?: CodeAnalysisScope
 }
 

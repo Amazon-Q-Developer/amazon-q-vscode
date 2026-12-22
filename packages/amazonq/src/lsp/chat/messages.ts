@@ -915,6 +915,10 @@ function asRecord(value: unknown): UnknownRecord {
     return value as UnknownRecord
 }
 
+function asOptionalRecord(value: unknown): UnknownRecord {
+    return value === undefined || value === null ? {} : asRecord(value)
+}
+
 function asBoundedString(value: unknown, maxLength: number): string {
     if (typeof value !== 'string' || value.length > maxLength) {
         throw new Error('Expected a bounded string')
@@ -927,7 +931,7 @@ function asOptionalBoundedString(value: unknown, maxLength: number): string | un
 }
 
 function parseSuggestedFixes(value: unknown): CodeScanIssue['suggestedFixes'] {
-    if (value === undefined) {
+    if (value === undefined || value === null) {
         return []
     }
     if (!Array.isArray(value) || value.length > securityFindingsLimits.issues) {
@@ -945,7 +949,55 @@ function parseSuggestedFixes(value: unknown): CodeScanIssue['suggestedFixes'] {
         const fix = asRecord(candidate)
         const description = asOptionalBoundedString(fix.description, securityFindingsLimits.textLength) ?? ''
         const code = asOptionalBoundedString(fix.code, securityFindingsLimits.suggestedFixLength)
-        return [{ description, ...(code === undefined ? {} : { code }) }]
+        const references = parseReferences(fix.references)
+        return [
+            {
+                description,
+                ...(code === undefined ? {} : { code }),
+                ...(references === undefined ? {} : { references }),
+            },
+        ]
+    })
+}
+
+function parseReferences(
+    value: unknown
+): NonNullable<CodeScanIssue['suggestedFixes'][number]['references']> | undefined {
+    if (value === undefined || value === null) {
+        return undefined
+    }
+    if (!Array.isArray(value) || value.length > securityFindingsLimits.issues) {
+        throw new Error('Invalid suggested fix references')
+    }
+
+    return value.flatMap((candidate) => {
+        if (candidate === undefined || candidate === null) {
+            return []
+        }
+        const reference = asRecord(candidate)
+        const span = asOptionalRecord(reference.recommendationContentSpan)
+        const start = span.start
+        const end = span.end
+        if (
+            (start !== undefined || end !== undefined) &&
+            (!Number.isSafeInteger(start) ||
+                !Number.isSafeInteger(end) ||
+                (start as number) < 0 ||
+                (end as number) < (start as number))
+        ) {
+            throw new Error('Invalid suggested fix reference span')
+        }
+
+        return [
+            {
+                licenseName: asOptionalBoundedString(reference.licenseName, securityFindingsLimits.shortTextLength),
+                repository: asOptionalBoundedString(reference.repository, securityFindingsLimits.textLength),
+                url: asOptionalBoundedString(reference.url, securityFindingsLimits.textLength),
+                ...(start === undefined
+                    ? {}
+                    : { recommendationContentSpan: { start: start as number, end: end as number } }),
+            },
+        ]
     })
 }
 
@@ -962,8 +1014,8 @@ function parseSecurityIssue(value: unknown): CodeScanIssue {
         throw new Error('Invalid finding line range')
     }
 
-    const description = issue.description === undefined ? {} : asRecord(issue.description)
-    const recommendation = issue.recommendation === undefined ? {} : asRecord(issue.recommendation)
+    const description = asOptionalRecord(issue.description)
+    const recommendation = asOptionalRecord(issue.recommendation)
     const severity = asBoundedString(issue.severity, securityFindingsLimits.shortTextLength)
     if (!(severities as readonly string[]).includes(severity)) {
         throw new Error('Invalid finding severity')
@@ -971,11 +1023,13 @@ function parseSecurityIssue(value: unknown): CodeScanIssue {
 
     if (
         issue.relatedVulnerabilities !== undefined &&
+        issue.relatedVulnerabilities !== null &&
         (!Array.isArray(issue.relatedVulnerabilities) || issue.relatedVulnerabilities.length > 1_000)
     ) {
         throw new Error('Invalid related vulnerabilities')
     }
-    if (issue.autoDetected !== undefined && typeof issue.autoDetected !== 'boolean') {
+    const autoDetected = issue.autoDetected === null ? undefined : issue.autoDetected
+    if (autoDetected !== undefined && typeof autoDetected !== 'boolean') {
         throw new Error('Invalid auto-detected flag')
     }
     const relatedVulnerabilities = (issue.relatedVulnerabilities ?? []).flatMap((candidate) =>
@@ -1008,7 +1062,8 @@ function parseSecurityIssue(value: unknown): CodeScanIssue {
         scanJobId: asOptionalBoundedString(issue.scanJobId, securityFindingsLimits.shortTextLength) ?? '',
         language: asOptionalBoundedString(issue.language, securityFindingsLimits.shortTextLength) ?? '',
         fixJobId: asOptionalBoundedString(issue.fixJobId, securityFindingsLimits.shortTextLength),
-        autoDetected: issue.autoDetected,
+        autoDetected,
+        findingContext: asOptionalBoundedString(issue.findingContext, securityFindingsLimits.shortTextLength),
     }
 }
 
@@ -1090,10 +1145,12 @@ export async function handleSecurityFindings(
                     }
                     const validatedCodeScanIssues: AggregatedCodeScanIssue[] = []
                     let ignoredFindingsCount = 0
+                    let outsideWorkspaceFindingsCount = 0
                     for (const aggregatedCodeScanIssue of aggregatedCodeScanIssues) {
                         const resolvedFilePath = await resolveWorkspaceFilePath(aggregatedCodeScanIssue.filePath)
                         if (!resolvedFilePath) {
                             ignoredFindingsCount += aggregatedCodeScanIssue.issues.length
+                            outsideWorkspaceFindingsCount += aggregatedCodeScanIssue.issues.length
                             languageClient.warn('Ignoring security findings for a file outside the open workspace')
                             continue
                         }
@@ -1114,7 +1171,7 @@ export async function handleSecurityFindings(
                             })),
                         }
                         validatedCodeScanIssue.issues = validatedCodeScanIssue.issues.filter((issue) => {
-                            if (issue.startLine >= document.lineCount || issue.endLine > document.lineCount) {
+                            if (issue.startLine > document.lineCount || issue.endLine > document.lineCount) {
                                 languageClient.warn(
                                     'Ignoring security finding with a line range outside the target document'
                                 )
@@ -1141,6 +1198,15 @@ export async function handleSecurityFindings(
                         message.messageId.endsWith(CodeWhispererConstants.codeReviewFindingsSuffix),
                         ignoredFindingsCount
                     )
+                    if (outsideWorkspaceFindingsCount > 0) {
+                        void vscode.window.showWarningMessage(
+                            `${outsideWorkspaceFindingsCount} Amazon Q security ${
+                                outsideWorkspaceFindingsCount === 1 ? 'finding was' : 'findings were'
+                            } ignored because ${
+                                outsideWorkspaceFindingsCount === 1 ? 'the target file is' : 'their target files are'
+                            } outside the open workspace.`
+                        )
+                    }
                     SecurityIssueTreeViewProvider.focus()
                 } catch (e) {
                     languageClient.info('Failed to parse findings')

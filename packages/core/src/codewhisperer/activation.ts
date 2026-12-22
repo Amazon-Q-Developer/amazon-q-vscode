@@ -57,7 +57,7 @@ import { ReferenceHoverProvider } from './service/referenceHoverProvider'
 import { ReferenceInlineProvider } from './service/referenceInlineProvider'
 import {
     disposeSecurityDiagnostic,
-    securityScanRender,
+    getSecurityDiagnostics,
     updateSecurityDiagnosticCollection,
 } from './service/diagnosticsProvider'
 import { SecurityPanelViewProvider, openEditorAtRange } from './views/securityPanelViewProvider'
@@ -372,9 +372,9 @@ export async function activate(context: ExtContext): Promise<void> {
             // Trigger scan if focus switches to a different file
             vscode.window.onDidChangeActiveTextEditor((editor) => {
                 const codewhispererDiagnostics = editor
-                    ? securityScanRender.securityDiagnosticCollection
-                          ?.get(editor.document.uri)
-                          ?.filter(({ source }) => source === CodeWhispererConstants.codewhispererDiagnosticSourceLabel)
+                    ? getSecurityDiagnostics(editor.document.uri)?.filter(
+                          ({ source }) => source === CodeWhispererConstants.codewhispererDiagnosticSourceLabel
+                      )
                     : undefined
 
                 if (
@@ -442,7 +442,7 @@ export async function activate(context: ExtContext): Promise<void> {
                 if (e.document.uri.scheme !== 'file') {
                     return
                 }
-                const diagnostics = securityScanRender.securityDiagnosticCollection?.get(e.document.uri)
+                const diagnostics = getSecurityDiagnostics(e.document.uri)
                 if (!diagnostics || diagnostics.length === 0) {
                     return
                 }
@@ -452,8 +452,9 @@ export async function activate(context: ExtContext): Promise<void> {
                 SecurityIssueTreeViewProvider.instance.refresh()
                 await syncSecurityIssueWebview(context)
 
+                const changedGroup = SecurityIssueProvider.instance.findIssueGroup(e.document.uri.fsPath)
                 toggleIssuesVisibility((issue, filePath) =>
-                    filePath !== e.document.uri.fsPath
+                    SecurityIssueProvider.instance.findIssueGroup(filePath) !== changedGroup
                         ? issue.visible
                         : !detectCommentAboveLine(
                               e.document,
@@ -481,7 +482,7 @@ function toggleIssuesVisibility(visibleCondition: (issue: CodeScanIssue, filePat
         issues: group.issues.map((issue) => ({ ...issue, visible: visibleCondition(issue, group.filePath) })),
     }))
     for (const issue of updatedIssues) {
-        updateSecurityDiagnosticCollection(issue)
+        updateSecurityDiagnosticCollection(issue, true)
     }
     SecurityIssueProvider.instance.issues = updatedIssues
     SecurityIssueTreeViewProvider.instance.refresh()

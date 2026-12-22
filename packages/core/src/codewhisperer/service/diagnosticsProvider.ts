@@ -8,6 +8,7 @@ import { CodeScanIssue, AggregatedCodeScanIssue } from '../models/model'
 import { CodeAnalysisScope, codewhispererDiagnosticSourceLabel } from '../models/constants'
 import { SecurityIssueTreeViewProvider } from './securityIssueTreeViewProvider'
 import { SecurityIssueProvider } from './securityIssueProvider'
+import { getFilePathKey } from '../../shared/filesystemUtilities'
 
 export interface SecurityDiagnostic extends vscode.Diagnostic {
     findingId?: string
@@ -22,6 +23,8 @@ export const securityScanRender: SecurityScanRender = {
     securityDiagnosticCollection: undefined,
     initialized: false,
 }
+
+const diagnosticUrisByPath = new Map<string, vscode.Uri>()
 
 export function initSecurityScanRender(
     securityRecommendationList: AggregatedCodeScanIssue[],
@@ -38,12 +41,16 @@ export function initSecurityScanRender(
     SecurityIssueProvider.instance.ignoredFindingsCount = ignoredFindingsCount
     if (scope === CodeAnalysisScope.FILE_ON_DEMAND && editor) {
         securityScanRender.securityDiagnosticCollection?.delete(editor.document.uri)
+        diagnosticUrisByPath.delete(getFilePathKey(editor.document.uri.fsPath))
     } else if (scope === CodeAnalysisScope.PROJECT) {
         securityScanRender.securityDiagnosticCollection?.clear()
+        diagnosticUrisByPath.clear()
     }
     for (const securityRecommendation of securityRecommendationList) {
-        updateSecurityDiagnosticCollection(securityRecommendation)
         updateSecurityIssuesForProviders(securityRecommendation, scope === CodeAnalysisScope.FILE_AUTO, fromQCA)
+        updateSecurityDiagnosticCollection(
+            SecurityIssueProvider.instance.findIssueGroup(securityRecommendation.filePath) ?? securityRecommendation
+        )
     }
     securityScanRender.initialized = true
     SecurityIssueTreeViewProvider.instance.refresh()
@@ -62,31 +69,32 @@ function updateSecurityIssuesForProviders(
     SecurityIssueTreeViewProvider.instance.refresh()
 }
 
-export function updateSecurityDiagnosticCollection(securityRecommendation: AggregatedCodeScanIssue) {
+export function updateSecurityDiagnosticCollection(
+    securityRecommendation: AggregatedCodeScanIssue,
+    preserveRescanDiagnostics: boolean = false
+) {
     const filePath = securityRecommendation.filePath
     const uri = vscode.Uri.file(filePath)
     const securityDiagnosticCollection = createSecurityDiagnosticCollection()
-    const securityDiagnostics: vscode.Diagnostic[] = vscode.languages
-        .getDiagnostics(uri)
-        .filter((diagnostic) => diagnostic.source === codewhispererDiagnosticSourceLabel)
-    for (const securityIssue of securityRecommendation.issues) {
-        const existingDiagnosticIndex = securityDiagnostics.findIndex(
-            (diagnostic) =>
-                (diagnostic.message === securityIssue.title &&
-                    diagnostic.range.start.line === securityIssue.startLine &&
-                    diagnostic.range.end.line === securityIssue.endLine) ||
-                (diagnostic.message === 'Re-scan to validate the fix: ' + securityIssue.title &&
-                    diagnostic.range.start.line === securityIssue.startLine &&
-                    diagnostic.range.end.line === securityIssue.startLine)
-        )
-        if (existingDiagnosticIndex !== -1) {
-            securityDiagnostics.splice(existingDiagnosticIndex, 1)
+    diagnosticUrisByPath.set(getFilePathKey(filePath), uri)
+    for (const alias of securityRecommendation.filePathAliases ?? []) {
+        const aliasUri = vscode.Uri.file(alias)
+        if (aliasUri.toString() !== uri.toString()) {
+            securityDiagnosticCollection.delete(aliasUri)
         }
-        if (securityIssue.visible) {
-            securityDiagnostics.push(createSecurityDiagnostic(securityIssue))
-        }
+        diagnosticUrisByPath.set(getFilePathKey(alias), uri)
     }
-    securityDiagnosticCollection.set(uri, securityDiagnostics)
+    const rescanDiagnostics = preserveRescanDiagnostics
+        ? (securityDiagnosticCollection.get(uri) ?? []).filter(
+              (diagnostic) =>
+                  diagnostic.severity === vscode.DiagnosticSeverity.Information &&
+                  diagnostic.message.startsWith('Re-scan to validate the fix: ')
+          )
+        : []
+    const securityDiagnostics = securityRecommendation.issues
+        .filter((securityIssue) => securityIssue.visible)
+        .map(createSecurityDiagnostic)
+    securityDiagnosticCollection.set(uri, [...rescanDiagnostics, ...securityDiagnostics])
 }
 
 export function createSecurityDiagnostic(securityIssue: CodeScanIssue) {
@@ -111,8 +119,8 @@ export function createSecurityDiagnosticCollection() {
 }
 
 export function disposeSecurityDiagnostic(event: vscode.TextDocumentChangeEvent) {
-    const uri = event.document.uri
-    if (!securityScanRender.initialized || !securityScanRender.securityDiagnosticCollection?.has(uri)) {
+    const uri = findDiagnosticUri(event.document.uri)
+    if (!securityScanRender.initialized || !uri) {
         return
     }
     const currentSecurityDiagnostics = securityScanRender.securityDiagnosticCollection?.get(uri)
@@ -156,6 +164,11 @@ export function disposeSecurityDiagnostic(event: vscode.TextDocumentChangeEvent)
     securityScanRender.securityDiagnosticCollection?.set(uri, newSecurityDiagnostics)
 }
 
+export function getSecurityDiagnostics(uri: vscode.Uri): readonly vscode.Diagnostic[] | undefined {
+    const diagnosticUri = findDiagnosticUri(uri)
+    return diagnosticUri ? securityScanRender.securityDiagnosticCollection?.get(diagnosticUri) : undefined
+}
+
 function getLineOffset(range: vscode.Range, text: string) {
     const originLines = range.end.line - range.start.line + 1
     const changedLines = text.split('\n').length
@@ -163,11 +176,28 @@ function getLineOffset(range: vscode.Range, text: string) {
 }
 
 export function removeDiagnostic(uri: vscode.Uri, issue: CodeScanIssue) {
-    const currentSecurityDiagnostics = securityScanRender.securityDiagnosticCollection?.get(uri)
+    const diagnosticUri = findDiagnosticUri(uri)
+    const currentSecurityDiagnostics = diagnosticUri
+        ? securityScanRender.securityDiagnosticCollection?.get(diagnosticUri)
+        : undefined
     if (currentSecurityDiagnostics) {
         const newSecurityDiagnostics = currentSecurityDiagnostics.filter((diagnostic: SecurityDiagnostic) => {
             return diagnostic.findingId !== issue.findingId
         })
-        securityScanRender.securityDiagnosticCollection?.set(uri, newSecurityDiagnostics)
+        securityScanRender.securityDiagnosticCollection?.set(diagnosticUri!, newSecurityDiagnostics)
     }
+}
+
+function findDiagnosticUri(uri: vscode.Uri): vscode.Uri | undefined {
+    const collection = securityScanRender.securityDiagnosticCollection
+    const indexedUri = diagnosticUrisByPath.get(getFilePathKey(uri.fsPath))
+    if (indexedUri) {
+        return indexedUri
+    }
+
+    if (collection?.has(uri)) {
+        return uri
+    }
+
+    return undefined
 }

@@ -24,12 +24,9 @@ export class SecurityIssueCodeActionProvider implements vscode.CodeActionProvide
         _token: vscode.CancellationToken
     ): vscode.CodeAction[] {
         const codeActions: vscode.CodeAction[] = []
+        const group = this.issueProvider.findIssueGroup(document.fileName)
 
-        for (const group of this.issueProvider.issues) {
-            if (document.fileName !== group.filePath) {
-                continue
-            }
-
+        if (group) {
             for (const issue of group.issues) {
                 if (!issue.visible) {
                     continue

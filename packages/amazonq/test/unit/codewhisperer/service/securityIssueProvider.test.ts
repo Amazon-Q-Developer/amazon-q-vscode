@@ -129,4 +129,50 @@ describe('securityIssueProvider', () => {
             assert.strictEqual(mockProvider.issues[0].issues.length, 2)
         })
     })
+
+    describe('resolveIssueForCommand', () => {
+        it('returns the current stored issue when command arguments contain a stale copy', async () => {
+            const storedIssue = createCodeScanIssue({ title: 'updated title', startLine: 3, endLine: 4 })
+            const staleIssue = createCodeScanIssue({
+                findingId: storedIssue.findingId,
+                title: 'old title',
+                startLine: 1,
+                endLine: 2,
+            })
+            mockProvider.issues = [{ filePath: mockDocument.fileName, issues: [storedIssue] }]
+
+            const result = await mockProvider.resolveIssueForCommand(staleIssue, mockDocument.fileName)
+
+            assert.strictEqual(result?.issue, storedIssue)
+            assert.strictEqual(result?.filePath, mockDocument.fileName)
+        })
+
+        it('uses finding metadata to disambiguate duplicate finding IDs', async () => {
+            const firstIssue = createCodeScanIssue({
+                findingId: 'duplicate-id',
+                startLine: 1,
+                endLine: 2,
+            })
+            const secondIssue = createCodeScanIssue({
+                findingId: 'duplicate-id',
+                startLine: 3,
+                endLine: 4,
+            })
+            mockProvider.issues = [{ filePath: mockDocument.fileName, issues: [firstIssue, secondIssue] }]
+
+            const result = await mockProvider.resolveIssueForCommand(
+                { ...secondIssue, suggestedFixes: [{ description: 'caller supplied' }] },
+                mockDocument.fileName
+            )
+
+            assert.strictEqual(result?.issue, secondIssue)
+        })
+
+        it('rejects duplicate finding IDs when the clicked finding cannot be disambiguated', async () => {
+            const issue = createCodeScanIssue({ findingId: 'duplicate-id' })
+            mockProvider.issues = [{ filePath: mockDocument.fileName, issues: [{ ...issue }, { ...issue }] }]
+
+            assert.strictEqual(await mockProvider.resolveIssueForCommand(issue, mockDocument.fileName), undefined)
+        })
+    })
 })

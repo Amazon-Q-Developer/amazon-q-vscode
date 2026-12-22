@@ -20,6 +20,7 @@ import { TransformationSteps } from '../client/codewhispereruserclient'
 import { Messenger } from '../../amazonqGumby/chat/controller/messenger/messenger'
 import { ScanChatControllerEventEmitters } from '../../amazonqScan/controller'
 import { localize } from '../../shared/utilities/vsCodeUtils'
+import type { CodeAnalysisScope } from './constants'
 
 // unavoidable global variables
 interface VsCodeState {
@@ -450,10 +451,14 @@ export interface CodeScanIssue {
     language: string
     fixJobId?: string
     autoDetected?: boolean
+    findingContext?: string
+    codeAnalysisScope?: CodeAnalysisScope
 }
 
 export interface AggregatedCodeScanIssue {
     filePath: string
+    /** Alternate validated spellings that VS Code may use for the same file, such as a symlinked workspace path. */
+    filePathAliases?: string[]
     issues: CodeScanIssue[]
 }
 

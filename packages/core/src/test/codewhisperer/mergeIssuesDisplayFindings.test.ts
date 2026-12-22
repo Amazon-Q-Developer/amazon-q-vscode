@@ -4,10 +4,14 @@
  */
 
 import assert from 'assert'
+import * as path from 'path'
+import * as vscode from 'vscode'
+import { realpathSync } from 'fs' // eslint-disable-line no-restricted-imports
 import { SecurityIssueProvider } from '../../codewhisperer/service/securityIssueProvider'
 import { createCodeScanIssue } from './testUtil'
-import { displayFindingsDetectorName } from '../../codewhisperer/models/constants'
+import { CodeAnalysisScope, displayFindingsDetectorName } from '../../codewhisperer/models/constants'
 import { AggregatedCodeScanIssue } from '../../codewhisperer/models/model'
+import { TestFolder } from '../testUtil'
 
 describe('mergeIssuesDisplayFindings', () => {
     let provider: SecurityIssueProvider
@@ -84,5 +88,71 @@ describe('mergeIssuesDisplayFindings', () => {
         assert.ok(findingIds.includes('qca-1'))
         assert.ok(findingIds.includes('new-display-1'))
         assert.ok(!findingIds.includes('display-1'))
+    })
+
+    describe('resolveIssueForCommand', () => {
+        it('returns the stored finding instead of caller-supplied contents', async () => {
+            const storedIssue = createCodeScanIssue({ title: 'stored title' })
+            provider.issues = [{ filePath: testFilePath, issues: [storedIssue] }]
+            const requestedIssue = { ...storedIssue, suggestedFixes: [{ description: 'attacker supplied' }] }
+
+            const result = await provider.resolveIssueForCommand(requestedIssue, testFilePath)
+
+            assert.strictEqual(result?.issue, storedIssue)
+            assert.strictEqual(result?.filePath, testFilePath)
+        })
+
+        it('resolves an edited finding by its stable finding ID', async () => {
+            const storedIssue = createCodeScanIssue({ title: 'updated title', startLine: 3, endLine: 4 })
+            provider.issues = [{ filePath: testFilePath, issues: [storedIssue] }]
+            const staleIssue = createCodeScanIssue({
+                findingId: storedIssue.findingId,
+                title: 'old title',
+                startLine: 1,
+                endLine: 2,
+            })
+
+            const result = await provider.resolveIssueForCommand(staleIssue, testFilePath)
+
+            assert.strictEqual(result?.issue, storedIssue)
+        })
+
+        it('revalidates agentic findings against the current workspace', async () => {
+            assert.ok(vscode.workspace.workspaceFolders)
+            const filePath = realpathSync.native(
+                path.join(
+                    vscode.workspace.workspaceFolders[0].uri.fsPath,
+                    'python3.7-plain-sam-app',
+                    'hello_world',
+                    'app.py'
+                )
+            )
+            const issue = createCodeScanIssue({ codeAnalysisScope: CodeAnalysisScope.AGENTIC })
+            provider.issues = [{ filePath, issues: [issue] }]
+
+            const result = await provider.resolveIssueForCommand(issue, filePath)
+
+            assert.strictEqual(result?.filePath, filePath)
+        })
+
+        it('rejects agentic findings outside the current workspace', async () => {
+            const outsideFolder = await TestFolder.create()
+            const filePath = await outsideFolder.write('outside.py', 'print("outside")')
+            const issue = createCodeScanIssue({ codeAnalysisScope: CodeAnalysisScope.AGENTIC })
+            provider.issues = [{ filePath, issues: [issue] }]
+
+            assert.strictEqual(await provider.resolveIssueForCommand(issue, filePath), undefined)
+        })
+
+        it('preserves validated non-agentic single-file scans outside the workspace', async () => {
+            const outsideFolder = await TestFolder.create()
+            const filePath = await outsideFolder.write('outside.py', 'print("outside")')
+            const issue = createCodeScanIssue()
+            provider.issues = [{ filePath, issues: [issue] }]
+
+            const result = await provider.resolveIssueForCommand(issue, filePath)
+
+            assert.strictEqual(result?.filePath, filePath)
+        })
     })
 })

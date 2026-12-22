@@ -195,6 +195,41 @@ describe('ensureTempDirPath', function () {
         assertNewFolder(third, path.join(base, name))
     })
 
+    it('uses the folder an earlier session made instead of making another', function () {
+        fs.writeFileSync(path.join(base, name), '')
+        const earlier = fs.mkdtempSync(path.join(base, `${name}-`))
+        const dir = withStubs({ tmpdir: base }, () => ensureTempDirPath())
+        assert.strictEqual(dir, earlier)
+        assert.strictEqual(modeOf(dir), 0o700)
+        assert.deepStrictEqual(fs.readdirSync(base).sort(), [name, path.basename(earlier)].sort())
+    })
+
+    it('makes another folder when the folders an earlier session left do not pass the checks', function () {
+        fs.writeFileSync(path.join(base, name), '')
+        const groupWritable = path.join(base, `${name}-aaaaaa`)
+        fs.mkdirSync(groupWritable)
+        fs.chmodSync(groupWritable, 0o770)
+        const target = path.join(base, 'target')
+        fs.mkdirSync(target, { mode: 0o700 })
+        fs.symlinkSync(target, path.join(base, `${name}-bbbbbb`))
+        fs.writeFileSync(path.join(base, `${name}-cccccc`), '')
+        const dir = withStubs({ tmpdir: base }, () => ensureTempDirPath())
+        assertNewFolder(dir, path.join(base, name))
+        assert.ok(![groupWritable, target].includes(dir))
+        assert.ok(!['aaaaaa', 'bbbbbb', 'cccccc'].some((s) => dir.endsWith(s)))
+        assert.strictEqual(modeOf(groupWritable), 0o770)
+    })
+
+    it('makes another folder when the earlier folder has a different owner', function () {
+        // The folder is owned by the real user; the stub makes the code expect uid + 1.
+        const other = `aws-toolkit-vscode-${uid + 1}`
+        fs.writeFileSync(path.join(base, other), '')
+        const earlier = fs.mkdtempSync(path.join(base, `${other}-`))
+        const dir = withStubs({ tmpdir: base, euid: uid + 1 }, () => ensureTempDirPath())
+        assert.notStrictEqual(dir, earlier)
+        assertNewFolder(dir, path.join(base, other))
+    })
+
     it('throws when no new folder can be created', function () {
         fs.writeFileSync(path.join(base, name), '')
         const sandbox = sinon.createSandbox()
@@ -229,12 +264,25 @@ describe('ensureTempDirPath', function () {
 
     it('ZipUtil puts its zip folder inside the checked folder', function () {
         fs.writeFileSync(path.join(base, name), '')
-        const { zipUtil, dir } = withStubs({ tmpdir: base }, () => ({
-            zipUtil: new ZipUtil(),
+        const { zipDir, dir } = withStubs({ tmpdir: base }, () => ({
+            zipDir: new ZipUtil().getZipDirPath(FeatureUseCase.CODE_SCAN),
             dir: ensureTempDirPath(),
         }))
         assertNewFolder(dir, path.join(base, name))
-        assert.strictEqual(path.dirname(zipUtil.getZipDirPath(FeatureUseCase.CODE_SCAN)), dir)
+        assert.strictEqual(path.dirname(zipDir), dir)
+    })
+
+    it('ZipUtil can be created when no folder can be created, and reports it when making the zip', function () {
+        fs.writeFileSync(path.join(base, name), '')
+        const sandbox = sinon.createSandbox()
+        try {
+            sandbox.stub(os, 'tmpdir').returns(base)
+            sandbox.stub(fs, 'mkdtempSync').throws(new Error('mkdtemp failed'))
+            const zipUtil = new ZipUtil()
+            assert.throws(() => zipUtil.getZipDirPath(FeatureUseCase.CODE_SCAN), /mkdtemp failed/)
+        } finally {
+            sandbox.restore()
+        }
     })
 
     it('previewDiff writes its preview file inside the checked folder', async function () {

@@ -55,7 +55,6 @@ export class ZipUtil {
     protected _pickedBuildFiles: Set<string> = new Set<string>()
     protected _totalSize: number = 0
     protected _totalBuildSize: number = 0
-    protected _tmpDir: string = ensureTempDirPath()
     protected _zipDir: string = ''
     protected _totalLines: number = 0
     protected _fetchedDirs: Set<string> = new Set<string>()
@@ -528,7 +527,7 @@ export class ZipUtil {
                     ? CodeWhispererConstants.TestGenerationTruncDirPrefix
                     : CodeWhispererConstants.codeScanTruncDirPrefix
 
-            this._zipDir = path.join(this._tmpDir, `${prefix}_${this._timestamp}`)
+            this._zipDir = path.join(ensureTempDirPath(), `${prefix}_${this._timestamp}`)
         }
         return this._zipDir
     }

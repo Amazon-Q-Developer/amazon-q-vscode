@@ -13,7 +13,18 @@ import globals from '../shared/extensionGlobals'
 import fs from '../shared/fs/fs'
 import { ToolkitError } from './errors'
 import * as nodeFs from 'fs/promises'
-import { closeSync, constants, fchmodSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync } from 'fs' // eslint-disable-line no-restricted-imports
+// eslint-disable-next-line no-restricted-imports
+import {
+    closeSync,
+    constants,
+    fchmodSync,
+    fstatSync,
+    lstatSync,
+    mkdirSync,
+    mkdtempSync,
+    openSync,
+    readdirSync,
+} from 'fs'
 
 // Still following the old repo as folder name for backward compatibility
 const tempDirName = 'aws-toolkit-vscode'
@@ -39,10 +50,10 @@ function defaultTempDirPath(): string {
  * Other platforms: `<os.tmpdir()>/aws-toolkit-vscode-<euid>`, created with mode 0o700 and checked on every call.
  * Read and search access of group and others is removed from an existing folder. A symbolic link, a non-folder,
  * a folder with a different owner and a folder that group or others can write are not used: the call then logs a
- * warning and returns a new folder from `mkdtemp` (`aws-toolkit-vscode-<euid>-XXXXXX`), which later calls reuse
- * while it is unchanged.
+ * warning and returns another folder (`aws-toolkit-vscode-<euid>-XXXXXX`): one an earlier session made that passes
+ * the same checks, or else a new one from `mkdtemp`. Later calls reuse it while it is unchanged.
  *
- * @throws the `mkdtemp` error, with the reason for the new folder added to its message, when no folder can be created.
+ * @throws the `mkdtemp` error, with the reason for the other folder added to its message, when no folder can be created.
  */
 export function ensureTempDirPath(): string {
     // No Node.js file system (web mode).
@@ -73,9 +84,10 @@ export function ensureTempDirPath(): string {
     const prefix = `${defaultTempDirPath()}-`
     if (newTempDir === undefined || newTempDir.prefix !== prefix || !isUnchanged(newTempDir)) {
         newTempDir = undefined
-        getLogger().warn('Creating a new temporary folder because %s', problem)
+        getLogger().warn('Using another temporary folder because %s', problem)
         try {
-            const dir = mkdtempSync(prefix)
+            const earlier = uid !== undefined && flags !== undefined ? findEarlierFolder(prefix, flags, uid) : undefined
+            const dir = earlier ?? mkdtempSync(prefix)
             const stats = lstatSync(dir)
             newTempDir = { prefix, path: dir, dev: stats.dev, ino: stats.ino, uid: stats.uid, mode: stats.mode }
         } catch (error) {
@@ -96,15 +108,32 @@ function folderOpenFlags(): number | undefined {
     return directory && noFollow ? readOnly | directory | noFollow : undefined
 }
 
-// Creates `dir` with mode 0o700 if it is missing, and removes read and search access of group and others from an
-// existing one. Returns why `dir` cannot be used, or undefined once it is a folder owned by `uid` that only its owner
-// can access.
-function makeOwnerOnlyFolder(dir: string, flags: number, uid: number): string | undefined {
+// Returns a folder that an earlier session made with `mkdtemp(prefix)` and that passes the same checks as the default
+// folder, so each session does not leave another folder behind. Nothing is created or removed here.
+function findEarlierFolder(prefix: string, flags: number, uid: number): string | undefined {
+    const parent = path.dirname(prefix)
+    const start = path.basename(prefix)
+    let names: string[]
+    try {
+        names = readdirSync(parent)
+    } catch {
+        return undefined
+    }
+    const earlier = names.filter((n) => n.startsWith(start) && /^[A-Za-z0-9]{6}$/.test(n.slice(start.length))).sort()
+    return earlier
+        .map((n) => path.join(parent, n))
+        .find((dir) => makeOwnerOnlyFolder(dir, flags, uid, false) === undefined)
+}
+
+// Creates `dir` with mode 0o700 if it is missing (when `create` is true), and removes read and search access of group
+// and others from an existing one. Returns why `dir` cannot be used, or undefined once it is a folder owned by `uid`
+// that only its owner can access.
+function makeOwnerOnlyFolder(dir: string, flags: number, uid: number, create = true): string | undefined {
     let fd: number
     try {
         fd = openSync(dir, flags)
     } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || !create) {
             return describeEntry(dir, error)
         }
         try {

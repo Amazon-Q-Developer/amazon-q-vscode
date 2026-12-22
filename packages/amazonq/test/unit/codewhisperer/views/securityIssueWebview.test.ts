@@ -7,8 +7,8 @@ import assert from 'assert'
 import * as sinon from 'sinon'
 import * as vscode from 'vscode'
 import { SecurityIssueProvider, SecurityIssueWebview } from 'aws-core-vscode/codewhisperer'
-import { diffUtilities as diffUtils, randomUUID, waitUntil } from 'aws-core-vscode/shared'
-import { createCodeScanIssue, getTestWindow, TestFolder } from 'aws-core-vscode/test'
+import { diffUtilities as diffUtils, globals, randomUUID, waitUntil } from 'aws-core-vscode/shared'
+import { closeAllEditors, createCodeScanIssue, getTestWindow, TestFolder } from 'aws-core-vscode/test'
 
 describe('SecurityIssueWebview', function () {
     const content = 'a\nb\nc\n'
@@ -22,6 +22,8 @@ describe('SecurityIssueWebview', function () {
     let filePath: string
     let document: vscode.TextDocument
     let previousIssues: typeof SecurityIssueProvider.instance.issues
+    let otherDocuments: vscode.TextDocument[]
+    let applies: number
 
     function issueWith(code: string) {
         return createCodeScanIssue({
@@ -39,10 +41,16 @@ describe('SecurityIssueWebview', function () {
         }))
     }
 
+    /** Number of finished Accept commands, from their telemetry. The command records it last. */
+    function finishedApplies() {
+        return globals.telemetry.logger
+            .query({ metricName: 'codewhisperer_codeScanIssueApplyFix' })
+            .filter((m) => m.codeFixAction === 'applyFix').length
+    }
+
     /** Waits for Accept to finish writing the file and returns the new text. */
     async function textAfterApply(before: string) {
-        await waitUntil(async () => document.getText() !== before, { timeout: 5000, interval: 20 })
-        return document.getText()
+        return textOf(document, before)
     }
 
     /** Fails if the document text changes within a second. */
@@ -52,9 +60,17 @@ describe('SecurityIssueWebview', function () {
         assert.strictEqual(document.getText(), text)
     }
 
-    /** Waits until `doc` differs from `before` and returns its text. */
+    /**
+     * Waits until `doc` differs from `before` and the Accept command has finished (it also opens the
+     * file in an editor), then returns the text.
+     */
     async function textOf(doc: vscode.TextDocument, before: string) {
         await waitUntil(async () => doc.getText() !== before, { timeout: 5000, interval: 20 })
+        applies++
+        assert.ok(
+            await waitUntil(async () => finishedApplies() >= applies, { timeout: 5000, interval: 20 }),
+            'Accept did not finish'
+        )
         return doc.getText()
     }
 
@@ -92,6 +108,8 @@ describe('SecurityIssueWebview', function () {
     beforeEach(async function () {
         sandbox = sinon.createSandbox()
         previousIssues = SecurityIssueProvider.instance.issues
+        otherDocuments = []
+        applies = finishedApplies()
         const folder = await TestFolder.create()
         filePath = await folder.write(`panel-${randomUUID()}.py`, content)
         document = await vscode.workspace.openTextDocument(filePath)
@@ -106,9 +124,16 @@ describe('SecurityIssueWebview', function () {
         webview.setFilePath(filePath)
     })
 
-    afterEach(function () {
+    afterEach(async function () {
         sandbox.restore()
         SecurityIssueProvider.instance.issues = previousIssues
+        // Leave no unsaved files or open editors for the tests that run next.
+        for (const doc of [document, ...otherDocuments]) {
+            if (doc.isDirty) {
+                await doc.save()
+            }
+        }
+        await closeAllEditors()
     })
 
     it('uses the stored fix for Open Diff and Accept', async function () {
@@ -211,6 +236,7 @@ describe('SecurityIssueWebview', function () {
         const folder = await TestFolder.create()
         const otherPath = await folder.write(`panel-${randomUUID()}.py`, content)
         const otherDocument = await vscode.workspace.openTextDocument(otherPath)
+        otherDocuments.push(otherDocument)
         storeIssues({ filePath, codes: [storedCode] }, { filePath: otherPath, codes: [storedCode] })
         await appendLine()
         await webview.openDiff()

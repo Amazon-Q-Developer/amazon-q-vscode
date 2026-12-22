@@ -607,13 +607,7 @@ describe('CodeWhisperer-basicCommands', function () {
                 },
             ]
             await targetCommand.execute(codeScanIssue, fileName, 'hover')
-            assert.ok(
-                replaceMock.calledOnceWith(
-                    textDocumentMock.uri,
-                    new vscode.Range(0, 0, 2, 12),
-                    'first line\n third line\n fourth line'
-                )
-            )
+            assert.ok(replaceMock.calledOnceWith(textDocumentMock.uri, new vscode.Range(1, 0, 2, 0), ' third line\n'))
             assert.ok(applyEditMock.calledOnce)
             assert.ok(removeDiagnosticMock.calledOnceWith(textDocumentMock.uri, codeScanIssue))
             assert.ok(removeIssueMock.calledOnce)
@@ -804,12 +798,8 @@ def execute_input_compliant():
             assert.ok(
                 replaceMock.calledOnceWith(
                     textDocumentMock.uri,
-                    new vscode.Range(5, 0, 8, 54),
-                    `    from flask import request
-    module_version = request.args.get("module_version")
-    # Noncompliant: executes unsanitized inputs.
-    __import__("urllib" + module_version)
-#import importlib`
+                    new vscode.Range(8, 0, 9, 0),
+                    `    __import__("urllib" + module_version)\n#import importlib\n`
                 )
             )
             assert.ok(applyEditMock.calledOnce)

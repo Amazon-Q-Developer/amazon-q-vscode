@@ -66,11 +66,10 @@ import { tryRun } from '../../shared/utilities/pathFind'
 import { IssueItem, SecurityIssueTreeViewProvider } from '../service/securityIssueTreeViewProvider'
 import { SecurityIssueProvider } from '../service/securityIssueProvider'
 import { CodeWhispererSettings } from '../util/codewhispererSettings'
-import { closeDiff, getPatchedCode } from '../../shared/utilities/diffUtils'
+import { closeDiff, getChangedLineEdits, getPatchedCode } from '../../shared/utilities/diffUtils'
 import { insertCommentAboveLine } from '../../shared/utilities/commentUtils'
 import path from 'path'
 import { UserWrittenCodeTracker } from '../tracker/userWrittenCodeTracker'
-import { parsePatch } from 'diff'
 import { createCodeIssueGroupingStrategyPrompter } from '../ui/prompters'
 import { cancel, confirm } from '../../shared/localizedText'
 import { showQuickPick } from '../../shared/ui/pickerPrompter'
@@ -519,7 +518,7 @@ export const installAmazonQExtension = Commands.declare(
 
 export const applySecurityFix = Commands.declare(
     'aws.amazonq.applySecurityFix',
-    () => async (issue: CodeScanIssue | IssueItem, filePath: string, source: Component) => {
+    () => async (issue: CodeScanIssue | IssueItem, filePath: string, source: Component, previewedVersion?: number) => {
         const targetIssue: CodeScanIssue = issue instanceof IssueItem ? issue.issue : issue
         const targetFilePath: string = issue instanceof IssueItem ? issue.filePath : filePath
         const targetSource: Component = issue instanceof IssueItem ? 'tree' : source
@@ -544,27 +543,27 @@ export const applySecurityFix = Commands.declare(
             UserWrittenCodeTracker.instance.onQStartsMakingEdits()
             const document = await vscode.workspace.openTextDocument(targetFilePath)
             languageId = document.languageId
+            // previewedVersion: the document version the caller's diff view was opened at, if any.
+            const documentVersion = previewedVersion ?? document.version
             const updatedContent = await getPatchedCode(targetFilePath, suggestedFix.code)
             if (!updatedContent) {
                 void vscode.window.showErrorMessage(CodeWhispererConstants.codeFixAppliedFailedMessage)
                 throw Error('Failed to get updated content from applying diff patch')
             }
 
+            // Apply the patched text as line edits.
+            // Stop if the document changed or was closed since it was read.
+            if (document.isClosed || document.version !== documentVersion) {
+                void vscode.window.showErrorMessage(CodeWhispererConstants.codeFixAppliedFailedMessage)
+                throw Error('Document changed while applying the fix')
+            }
+            const eol = document.eol === vscode.EndOfLine.CRLF ? '\r\n' : '\n'
             const edit = new vscode.WorkspaceEdit()
-            const diffs = parsePatch(suggestedFix.code)
-            for (const diff of diffs) {
-                for (const hunk of [...diff.hunks].reverse()) {
-                    const startLine = document.lineAt(hunk.oldStart - 1)
-                    const endLine = document.lineAt(hunk.oldStart - 1 + hunk.oldLines - 1)
-                    const range = new vscode.Range(startLine.range.start, endLine.range.end)
-
-                    const newText = updatedContent
-                        .split('\n')
-                        .slice(hunk.newStart - 1, hunk.newStart - 1 + hunk.newLines)
-                        .join('\n')
-
-                    edit.replace(document.uri, range, newText)
-                }
+            for (const { range, text } of getChangedLineEdits(
+                document.getText().replaceAll('\r\n', '\n'),
+                updatedContent.replace(/\r\n?/g, '\n')
+            )) {
+                edit.replace(document.uri, range, text.replaceAll('\n', eol))
             }
             const isApplied = await vscode.workspace.applyEdit(edit)
             if (isApplied) {

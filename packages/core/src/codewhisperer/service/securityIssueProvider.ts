@@ -103,16 +103,14 @@ export class SecurityIssueProvider {
     private _offsetSuggestedFix(suggestedFix: SuggestedFix, lines: number): SuggestedFix {
         return {
             ...suggestedFix,
+            // Shift every hunk header (counts are optional in unified diffs). Keep starts parseable:
+            // 0 stays 0 (empty side), others never go below 1.
             code: suggestedFix.code?.replace(
-                /^(@@ -)(\d+)(,\d+ \+)(\d+)(,\d+ @@)/,
-                function (_fullMatch, ...groups: string[]) {
-                    return (
-                        groups[0] +
-                        String(parseInt(groups[1]) + lines) +
-                        groups[2] +
-                        String(parseInt(groups[3]) + lines) +
-                        groups[4]
-                    )
+                /^@@ -(\d+)(,\d+)? \+(\d+)(,\d+)? @@/gm,
+                (_fullMatch, oldStart: string, oldCount = '', newStart: string, newCount = '') => {
+                    const shift = (start: string) =>
+                        String(parseInt(start) === 0 ? 0 : Math.max(1, parseInt(start) + lines))
+                    return `@@ -${shift(oldStart)}${oldCount} +${shift(newStart)}${newCount} @@`
                 }
             ),
             references:

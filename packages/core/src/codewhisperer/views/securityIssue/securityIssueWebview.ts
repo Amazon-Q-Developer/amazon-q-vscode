@@ -31,6 +31,8 @@ export class SecurityIssueWebview extends VueWebview {
 
     private issue: CodeScanIssue | undefined
     private filePath: string | undefined
+    /** Document version when the diff for this issue was last opened. */
+    private previewedVersion: number | undefined
     private isGenerateFixLoading: boolean = false
     private generateFixError: string | null | undefined = undefined
 
@@ -43,18 +45,58 @@ export class SecurityIssueWebview extends VueWebview {
     }
 
     public setIssue(issue: CodeScanIssue) {
+        // Keep the Open Diff version when the same finding is updated (for example after edits to the file).
+        if (issue.findingId !== this.issue?.findingId) {
+            this.previewedVersion = undefined
+        }
         this.issue = issue
         this.onChangeIssue.fire(issue)
     }
 
     public setFilePath(filePath: string) {
+        if (filePath !== this.filePath) {
+            this.previewedVersion = undefined
+        }
         this.filePath = filePath
         this.onChangeFilePath.fire(filePath)
     }
 
-    public applyFix() {
-        const args: [CodeScanIssue | undefined, string | undefined, Component] = [this.issue, this.filePath, 'webview']
+    public async applyFix() {
+        const issue = this.getCurrentIssue()
+        // If the diff was opened and the file changed since, show the updated diff instead of applying.
+        if (this.previewedVersion !== undefined && this.filePath) {
+            const document = await vscode.workspace.openTextDocument(this.filePath)
+            if (document.version !== this.previewedVersion) {
+                void vscode.window.showWarningMessage(
+                    'The file changed after the diff was opened. Review the updated diff, then accept the fix again.'
+                )
+                await this.openDiff()
+                return
+            }
+        }
+        const args: [CodeScanIssue | undefined, string | undefined, Component, number | undefined] = [
+            issue,
+            this.filePath,
+            'webview',
+            this.previewedVersion,
+        ]
         void vscode.commands.executeCommand('aws.amazonq.applySecurityFix', ...args)
+    }
+
+    /**
+     * The stored issue for this finding, which tracks edits made to the file since the panel opened.
+     * Used by Open Diff, the code snippet and Accept.
+     */
+    private getCurrentIssue(): CodeScanIssue | undefined {
+        if (!this.issue) {
+            return undefined
+        }
+        // Use the stored issue only when it is the single match in this file.
+        const matches =
+            SecurityIssueProvider.instance.issues
+                .find((group) => group.filePath === this.filePath)
+                ?.issues.filter((issue) => issue.findingId === this.issue?.findingId) ?? []
+        return matches.length === 1 ? matches[0] : this.issue
     }
 
     public explainWithQ() {
@@ -169,10 +211,11 @@ export class SecurityIssueWebview extends VueWebview {
 
     public async openDiff() {
         telemetry.ui_click.emit({ elementId: 'codeReviewGeneratedFix_openCodeFixDiff' })
-        const [suggestedFix] = this.issue?.suggestedFixes ?? []
+        const [suggestedFix] = this.getCurrentIssue()?.suggestedFixes ?? []
         if (!this.filePath || !suggestedFix || !suggestedFix.code) {
             return
         }
+        this.previewedVersion = (await vscode.workspace.openTextDocument(this.filePath)).version
         await previewDiff(this.filePath, suggestedFix.code)
         const copyFixedCodeTelemetryEntry = this.createApplyFixTelemetryEntry('openDiff')
         telemetry.codewhisperer_codeScanIssueApplyFix.emit(copyFixedCodeTelemetryEntry)
@@ -187,7 +230,7 @@ export class SecurityIssueWebview extends VueWebview {
     }
 
     public async getFixedCode(snippetMode = true) {
-        const [suggestedFix] = this.issue?.suggestedFixes ?? []
+        const [suggestedFix] = this.getCurrentIssue()?.suggestedFixes ?? []
         if (!this.filePath || !suggestedFix || !suggestedFix.code || !this.issue) {
             return ''
         }

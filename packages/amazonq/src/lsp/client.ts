@@ -284,7 +284,7 @@ export async function startLanguageServer(
 
 async function initializeAuth(client: BaseLanguageClient): Promise<AmazonQLspAuth> {
     const auth = new AmazonQLspAuth(client)
-    await auth.refreshConnection(true)
+    await auth.refreshConnectionAtStartup()
     return auth
 }
 
@@ -401,7 +401,7 @@ async function onLanguageServerReady(
         await activate(client, encryptionKey, resourcePaths.ui)
     }
 
-    const refreshInterval = auth.startTokenRefreshInterval(10 * oneSecond)
+    toDispose.push(auth.startTokenRefresh(10 * oneSecond))
 
     // We manually push the cached values the first time since event handlers, which should push, may not have been setup yet.
     // Execution order is weird and should be fixed in the flare implementation.
@@ -489,7 +489,6 @@ async function onLanguageServerReady(
                 },
             } as DidChangeWorkspaceFoldersParams)
         }),
-        { dispose: () => clearInterval(refreshInterval) },
         // Set this inside onReady so that it only triggers on subsequent language server starts (not the first)
         onServerRestartHandler(client, auth)
     )
